@@ -150,27 +150,6 @@ class BrandUiTest {
             assertNull(state.nodeSelection.snapshot.selected)
         }
     }
-    private fun assertQuestionPresentation(expected: String, enabled: Boolean = true) {
-        compose.onAllNodesWithTag("login-challenge-prompt", useUnmergedTree = true).assertCountEquals(1)
-        compose.onNodeWithTag("login-challenge-prompt", useUnmergedTree = true).assertTextEquals(expected)
-        compose.onNodeWithTag("login-challenge-status", useUnmergedTree = true).assertDoesNotExist()
-        compose.onNodeWithTag("login-challenge-refresh", useUnmergedTree = true).assertDoesNotExist()
-        compose.onNodeWithTag("login-challenge-error", useUnmergedTree = true).assertDoesNotExist()
-        listOf(INITIAL_PROMPT, REFRESHED_PROMPT, "验证题", "无网络", "换一道题").forEach { display ->
-            compose.onAllNodesWithText(display, useUnmergedTree = true)
-                .assertCountEquals(if (display == expected) 1 else 0)
-        }
-        listOf("机器人验证", "过期刷新重试", "刷新", "加载中…", "刷新重试", "正在处理，请稍候").forEach { caption ->
-            compose.onAllNodesWithText(caption, useUnmergedTree = true).assertCountEquals(0)
-        }
-        assertQuestionButton(expected, enabled)
-    }
-    private fun assertQuestionButton(expected: String, enabled: Boolean = true) {
-        val button = compose.onNodeWithTag("login-challenge")
-            .assertContentDescriptionEquals(if (enabled) "$expected，点击更换验证题" else expected)
-            .assertTextEquals(expected).assertHasClickAction().assertHeightIsAtLeast(48.dp)
-        if (enabled) button.assertIsEnabled() else button.assertIsNotEnabled()
-    }
     private fun assertCompactLoginHasNoMoreOrReset() {
         listOf("login-more", "account-reset", "account-logout", "logout-confirm", "logout-cancel").forEach { tag ->
             compose.onNodeWithTag(tag).assertDoesNotExist()
@@ -180,10 +159,14 @@ class BrandUiTest {
         }
     }
     private fun awaitAutomaticQuestion(state: AccountController, fixture: OfflineLoginChallengeFixture) {
-        compose.waitUntil(5_000) { state.challenge?.prompt == INITIAL_PROMPT && !state.challengeLoading }
-        assertQuestionPresentation(INITIAL_PROMPT)
+        // Formal Cognito login: no arithmetic question, no answer field, no registration entry,
+        // and opening the form issues no challenge request.
+        compose.onNodeWithTag("login-account").assertIsDisplayed()
+        listOf("login-answer", "login-challenge", "login-challenge-prompt", "login-register").forEach { tag ->
+            compose.onNodeWithTag(tag, useUnmergedTree = true).assertDoesNotExist()
+        }
         compose.runOnIdle {
-            assertEquals(1, fixture.requests.get())
+            assertEquals(0, fixture.requests.get())
             assertTrue(fixture.unexpectedRequests.isEmpty())
         }
     }
@@ -220,175 +203,28 @@ class BrandUiTest {
         compose.onNodeWithTag("login-account").performScrollTo().assertTextContains("ui-fixture@example.invalid")
         compose.runOnIdle {
             assertEquals("ui-fixture@example.invalid", state.account)
-            assertEquals(1, fixture.requests.get())
+            assertEquals(0, fixture.requests.get())
             assertTrue(fixture.unexpectedRequests.isEmpty())
         }
     }
-    @Test fun compactLoginKeepsQuestionVisibleAndRegistrationSwitchesInsideApp() {
+    @Test fun compactLoginHasNoQuestionOrRegistrationAndSubmitNeedsAccountAndPassword() {
         val fixture = OfflineLoginChallengeFixture()
         val state = launch(signedIn = false, width = 360.dp, challengeFixture = fixture)
         awaitAutomaticQuestion(state, fixture)
         compose.onNodeWithTag("plain-login-layout").assertIsDisplayed()
         compose.onNodeWithTag("login-welcome").assertTextEquals("欢迎回来").assertIsDisplayed()
-        compose.onAllNodesWithText("邮箱登录", useUnmergedTree = true).assertCountEquals(0)
-        compose.onNodeWithTag("login-hero").assertDoesNotExist()
-        compose.onNodeWithTag("login-robot").assertDoesNotExist()
-        listOf("邮箱", "密码", "输入算术题答案").forEach { placeholder ->
-            compose.onAllNodesWithText(placeholder, useUnmergedTree = true).assertCountEquals(1)
-        }
-        listOf("login-account", "login-password", "login-answer").forEach { tag ->
-            compose.onNodeWithTag(tag).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription))
-                .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText))
-                .assert(SemanticsMatcher.keyIsDefined(SemanticsActions.SetText))
-        }
-        compose.onNodeWithTag("login-register").assertTextEquals("注册").assertIsDisplayed()
-        listOf("Google", "Apple", "Facebook", "微信登录").forEach { provider ->
-            compose.onAllNodesWithText(provider, substring = true).assertCountEquals(0)
-        }
-        compose.onNodeWithTag("account-panel").assertDoesNotExist()
-        compose.onNodeWithTag("login-email-hint").assertDoesNotExist()
-        compose.onNodeWithTag("login-password-hint").assertDoesNotExist()
-        compose.onAllNodesWithText("获取题目", substring = true).assertCountEquals(0)
-        compose.onNodeWithTag("login-challenge-prompt", useUnmergedTree = true).assertIsDisplayed()
-        compose.onNodeWithTag("login-answer").assertContentDescriptionEquals("输入算术题答案")
-            .assertIsEnabled().assertIsDisplayed()
-        compose.onNodeWithTag("login-challenge").assertIsEnabled().assertIsDisplayed()
-        val answerBounds = compose.onNodeWithTag("login-answer").fetchSemanticsNode().boundsInRoot
-        listOf("login-challenge-prompt", "login-challenge").forEach { tag ->
-            val rightBounds = compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-            assertTrue("The question button stays right of the answer input", rightBounds.left >= answerBounds.right)
-        }
         compose.onNodeWithTag("login-submit").assertIsNotEnabled().assertIsDisplayed()
-        val submitBounds = compose.onNodeWithTag("login-submit").fetchSemanticsNode().boundsInRoot
-        val registerBounds = compose.onNodeWithTag("login-register").fetchSemanticsNode().boundsInRoot
-        assertTrue("Register stays below the login CTA at its right edge", registerBounds.top >= submitBounds.bottom &&
-            registerBounds.right >= submitBounds.right - 1f && registerBounds.left > submitBounds.center.x)
-        assertCompactLoginHasNoMoreOrReset()
-        capture("compact-login-auto-question")
-        compose.runOnIdle {
-            assertFalse("The synthetic question cannot authenticate", state.authenticated)
-            assertFalse("No saved-session restoration was requested", state.restoring)
-            assertFalse(state.foregroundCheckPending)
-            assertNull(state.factorReference)
-            assertTrue(fixture.unexpectedRequests.isEmpty())
-        }
-        compose.onNodeWithTag("login-screen").assertIsDisplayed()
         compose.onNodeWithTag("registration-form").assertDoesNotExist()
-        compose.onNodeWithTag("login-account").performScrollTo().assertIsDisplayed().performTextClearance()
+        compose.onNodeWithTag("login-account").performScrollTo().performTextClearance()
         compose.onNodeWithTag("login-account").performTextInput("ui-fixture@example.invalid")
         compose.onNodeWithTag("login-password").performTextInput("offline-fixture-password")
-        compose.onNodeWithTag("login-password").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
-        // Filling a field removes its placeholder, while its accessible name remains.
-        compose.onNodeWithTag("login-answer").performTextReplacement("未提交的合成答案")
-        listOf("邮箱", "密码", "输入算术题答案", "登录邮箱", "验证答案", "邮箱登录").forEach { label ->
-            compose.onAllNodesWithText(label, useUnmergedTree = true).assertCountEquals(0)
-        }
-        compose.onNodeWithTag("login-account").assertContentDescriptionEquals("邮箱")
-        compose.onNodeWithTag("login-password").assertContentDescriptionEquals("密码")
-        compose.onNodeWithTag("login-answer").assertContentDescriptionEquals("输入算术题答案")
-        compose.onNodeWithTag("login-register").performScrollTo().performClick()
-        compose.onNodeWithTag("registration-form").assertIsDisplayed()
-        compose.onNodeWithTag("login-welcome").assertDoesNotExist()
-        compose.onNodeWithTag("login-challenge").assertDoesNotExist()
-        compose.onNodeWithTag("registration-email").assertTextContains("ui-fixture@example.invalid")
-        compose.onNodeWithTag("registration-password").performScrollTo().performTextInput("RegisterFixture123!")
-        compose.onNodeWithTag("registration-confirm-password").performScrollTo().performTextInput("RegisterFixture123!")
-        compose.onNodeWithTag("registration-code").performScrollTo().performTextInput("123456")
-        compose.onNodeWithTag("registration-login").performScrollTo().performClick()
-        compose.waitUntil(5_000) { state.challenge?.prompt == REFRESHED_PROMPT && !state.challengeLoading }
-        compose.onNodeWithTag("registration-form").assertDoesNotExist()
-        assertQuestionPresentation(REFRESHED_PROMPT)
-        compose.onNodeWithTag("login-account").performScrollTo().assertTextContains("ui-fixture@example.invalid")
-        compose.onNodeWithTag("login-submit").assertIsNotEnabled()
+        compose.onNodeWithTag("login-submit").assertIsEnabled()
+        assertCompactLoginHasNoMoreOrReset()
+        capture("compact-login-formal")
         compose.runOnIdle {
-            assertEquals(2, fixture.requests.get())
+            assertFalse(state.authenticated)
+            assertEquals(0, fixture.requests.get())
             assertTrue(fixture.unexpectedRequests.isEmpty())
-            assertEquals("", state.password)
-            assertEquals("ui-fixture@example.invalid", fixture.registration.email)
-            assertEquals("", fixture.registration.password)
-            assertEquals("", fixture.registration.confirmPassword)
-            assertEquals("", fixture.registration.verificationCode)
-            assertTrue(!fixture.registration.legalAccepted)
-            assertTrue(!state.authenticated)
-        }
-        capture("compact-login-app-registration-return")
-    }
-    @Test fun compactLoginRefreshClearsOldAnswerAndKeepsOnlyOnePendingQuestionRequest() {
-        val fixture = OfflineLoginChallengeFixture(holdRefresh = true)
-        val state = launch(signedIn = false, width = 320.dp, challengeFixture = fixture)
-        awaitAutomaticQuestion(state, fixture)
-        compose.onNodeWithTag("login-account").performTextReplacement("ui-fixture@example.invalid")
-        compose.onNodeWithTag("login-password").performTextReplacement("offline-fixture-password")
-        // This deliberately arbitrary synthetic input is never submitted as a login answer.
-        compose.onNodeWithTag("login-answer").performTextReplacement("未提交的旧答案")
-        compose.onNodeWithTag("login-challenge").performScrollTo().performClick()
-        compose.waitUntil(5_000) { fixture.requests.get() == 2 && state.challengeLoading }
-        assertQuestionPresentation("验证题", enabled = false)
-        compose.onNodeWithTag("login-challenge-prompt", useUnmergedTree = true)
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
-        compose.onNodeWithTag("login-challenge").assertIsNotEnabled().performTouchInput { click() }
-        compose.onNodeWithTag("login-answer").assertIsNotEnabled()
-        compose.onNodeWithTag("login-submit").assertIsNotEnabled()
-        compose.runOnIdle {
-            assertNull(state.challenge)
-            assertEquals("", state.answer)
-            assertEquals("ui-fixture@example.invalid", state.account)
-            assertEquals("offline-fixture-password", state.password)
-            assertEquals(2, fixture.requests.get())
-            assertTrue(fixture.unexpectedRequests.isEmpty())
-            fixture.refreshRelease.complete(Unit)
-        }
-        compose.waitUntil(5_000) { state.challenge?.prompt == REFRESHED_PROMPT && !state.challengeLoading }
-        assertQuestionPresentation(REFRESHED_PROMPT)
-        compose.onNodeWithTag("login-answer").assertIsEnabled()
-        compose.onNodeWithTag("login-challenge").assertIsEnabled()
-        compose.onNodeWithTag("login-submit").assertIsNotEnabled()
-        compose.runOnIdle {
-            assertEquals("", state.answer)
-            assertEquals(2, fixture.requests.get())
-            assertTrue(fixture.unexpectedRequests.isEmpty())
-        }
-        capture("compact-login-refreshed-question")
-    }
-    @Test fun minimalLoginQuestionShowsOneDynamicLabelAndSupportsRetry() {
-        val fixture = OfflineLoginChallengeFixture()
-        val state = launch(signedIn = false, width = 360.dp, challengeFixture = fixture)
-        awaitAutomaticQuestion(state, fixture)
-        compose.runOnIdle {
-            fixture.elapsed.set(requireNotNull(state.challenge).expiresElapsed + 1)
-            state.onForeground() // Component-local fake clock check, not a phone foreground action.
-            assertTrue(state.challengeExpired)
-            assertEquals(1, fixture.requests.get())
-        }
-        assertQuestionPresentation("换一道题")
-        compose.onNodeWithTag("login-challenge").assertIsEnabled()
-        var expectedRequests = 1
-        val failures = listOf(
-            PortalFailure.Reason.NETWORK to "无网络",
-            PortalFailure.Reason.PROTOCOL to "换一道题",
-            PortalFailure.Reason.RATE_LIMITED to "换一道题",
-            PortalFailure.Reason.UNAVAILABLE to "换一道题",
-        )
-        for ((reason, expected) in failures) {
-            compose.runOnIdle { fixture.nextFailure = reason }
-            compose.onNodeWithTag("login-challenge").performScrollTo().performClick()
-            expectedRequests++
-            compose.waitUntil(5_000) {
-                fixture.requests.get() == expectedRequests && !state.challengeLoading && state.challengeFailureReason == reason
-            }
-            assertQuestionPresentation(expected)
-            compose.onNodeWithTag("login-challenge").assertIsEnabled()
-            compose.onNodeWithTag("login-answer").assertIsNotEnabled()
-        }
-        compose.onNodeWithTag("login-challenge").performScrollTo().performClick()
-        expectedRequests++
-        compose.waitUntil(5_000) { fixture.requests.get() == expectedRequests && !state.challengeLoading && state.challenge != null }
-        assertQuestionPresentation(REFRESHED_PROMPT)
-        compose.onNodeWithTag("login-answer").assertIsEnabled()
-        compose.runOnIdle {
-            assertTrue(fixture.unexpectedRequests.isEmpty())
-            assertTrue(!state.authenticated)
-            assertEquals("", state.answer)
         }
     }
     @Test fun compactLoginKeepsRawPasswordAndUsesOnlyServerNonemptyRule() {
@@ -397,8 +233,6 @@ class BrandUiTest {
         awaitAutomaticQuestion(state, fixture)
         compose.runOnIdle {
             state.account = "ui-fixture@example.invalid"
-            // Only an arbitrary synthetic field value is tested; login is never clicked.
-            state.answer = "未提交的合成答案"
         }
         val examples = listOf("" to false, " \t" to false, "\uFEFF\u00A0" to false,
             "a" to true, "abcdefg" to true, "x".repeat(161) to true,
@@ -410,7 +244,7 @@ class BrandUiTest {
             else compose.onNodeWithTag("login-submit").assertIsNotEnabled()
         }
         compose.runOnIdle {
-            assertEquals(1, fixture.requests.get())
+            assertEquals(0, fixture.requests.get())
             assertTrue(fixture.unexpectedRequests.isEmpty())
         }
     }
@@ -421,19 +255,15 @@ class BrandUiTest {
         awaitAutomaticQuestion(state, fixture)
         compose.onNodeWithTag("account-panel").assertDoesNotExist()
         compose.onAllNodesWithText("获取题目", substring = true).assertCountEquals(0)
-        compose.onNodeWithTag("login-challenge-prompt", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("login-account").performScrollTo().performClick().assertIsFocused()
         compose.onNodeWithTag("login-password").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("login-answer").performScrollTo().assertIsEnabled().assertIsDisplayed()
-        compose.onNodeWithTag("login-challenge").performScrollTo().assertIsDisplayed()
-        assertQuestionButton(INITIAL_PROMPT)
         compose.onNodeWithTag("login-submit").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("login-register").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("login-register").assertDoesNotExist()
         capture("compact-login-auto-question-narrow-font-200-actions")
         assertCompactLoginHasNoMoreOrReset()
         compose.onNodeWithTag("login-account").performScrollTo().assertIsDisplayed()
         compose.runOnIdle {
-            assertEquals(1, fixture.requests.get())
+            assertEquals(0, fixture.requests.get())
             assertTrue(fixture.unexpectedRequests.isEmpty())
         }
         capture("compact-login-auto-question-narrow-font-200")

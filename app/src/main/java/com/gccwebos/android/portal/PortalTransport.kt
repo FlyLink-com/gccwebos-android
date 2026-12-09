@@ -17,40 +17,166 @@ interface PortalTransport {
         if (key == null) request(path, body, session) else throw PortalFailure(PortalFailure.Reason.PROTOCOL)
     suspend fun referral(path: String, body: String?, session: Secret): WireResponse {
         require(ReferralJson.validRequest(path, body))
-        require(Regex("[a-z][a-z0-9_]{2,95}").matches(session.value))
         return request(path, body, session)
     }
 }
-/** Audited referral requests only, with matching Portal Origin/Host and native session header. */
-internal fun portalReferralRequest(policy: OriginPolicy, path: String, body: String?, session: Secret): Request {
+/** Audited referral requests only, translated to the formal read/write routes with a Bearer token. */
+internal fun portalReferralRequest(policy: OriginPolicy, path: String, body: String?, accessToken: Secret): Request {
     require(ReferralJson.validRequest(path, body))
-    require(Regex("[a-z][a-z0-9_]{2,95}").matches(session.value))
-    val builder = Request.Builder().url(policy.apiUrl(path)).header("Accept", "application/json")
-        .header("Cache-Control", "no-store").header("Origin", policy.api.toString())
-        .header("Host", policy.api.host).header("X-Portal-Session", session.value)
-    if (body != null) builder.post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+    require(Regex("[A-Za-z0-9][A-Za-z0-9._-]{15,4095}").matches(accessToken.value))
+    val mapped = if (body == null) FormalBackend.Mapped(requireNotNull(FormalBackend.mapRead(path)), null, null)
+        else requireNotNull(FormalBackend.mapWrite(path, body, null) { "referral-fixture-key" })
+    val builder = Request.Builder().url(policy.apiUrl(mapped.path)).header("Accept", "application/json")
+        .header("Cache-Control", "no-store").header("Authorization", "Bearer " + accessToken.value)
+    mapped.idempotencyKey?.let { builder.header("Idempotency-Key", it) }
+    if (mapped.body != null) builder.post(mapped.body.toRequestBody("application/json; charset=utf-8".toMediaType()))
     return builder.build()
 }
-class HttpsPortalTransport(private val policy: OriginPolicy) : PortalTransport {
+
+/**
+ * Production transport: formal backend only. Login is Cognito (see
+ * CognitoAuth.kt); business calls are translated by FormalBackend to
+ * portal.gccwebos.com /api/read/v1/... and /api/write/v1/... with the
+ * Cognito access token as Bearer. The session reference handed to the
+ * repository is the Cognito refresh token (persisted encrypted by the
+ * existing session store); short-lived access tokens live only here
+ * and are renewed from it. Unmapped legacy calls fail closed locally.
+ */
+internal class HttpsPortalTransport(
+    private val policy: OriginPolicy,
+    private val cognito: CognitoAuthClient = HttpsCognitoAuthClient(),
+    private val now: () -> java.time.Instant = java.time.Instant::now,
+) : PortalTransport {
     private val client = isolatedClient()
-    override suspend fun referral(path: String, body: String?, session: Secret): WireResponse = withContext(Dispatchers.IO) {
-        executeBounded(client, portalReferralRequest(policy, path, body, session), 65536)
+    private val lock = Any()
+    private var accessToken: Secret? = null
+    private var accessExpiresAt: java.time.Instant? = null
+    private var knownRefresh: Secret? = null
+    private val pendingTotp = mutableMapOf<String, Pair<Secret, String>>()
+
+    override suspend fun referral(path: String, body: String?, session: Secret): WireResponse {
+        require(ReferralJson.validRequest(path, body))
+        return formal(path, body, session, null, 65536)
     }
-    override suspend fun commerce(path: String, body: String?, session: Secret, key: String?): WireResponse = withContext(Dispatchers.IO) {
-        val builder = Request.Builder().url(policy.apiUrl(path)).header("Accept", "application/json")
-            .header("Cache-Control", "no-store").header("X-Portal-Session", session.value)
-        if (path == "/api/portal/coins/recharge/offers") builder.header("X-Portal-Recharge-Offers-Version", "2")
-        if (key != null) { require(Regex("[A-Za-z0-9._:-]{1,128}").matches(key)); builder.header("Idempotency-Key", key) }
-        if (body != null) builder.post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
-        executeBounded(client, builder.build(), 262144)
+    override suspend fun commerce(path: String, body: String?, session: Secret, key: String?): WireResponse =
+        formal(path, body, session, key, 262144)
+    override suspend fun request(path: String, body: String?, session: Secret?): WireResponse =
+        formal(path, body, session, null, 65536)
+
+    private suspend fun formal(path: String, body: String?, session: Secret?, key: String?, limit: Int): WireResponse {
+        when (path) {
+            // No human-challenge question exists in the formal login;
+            // legacy internal callers get a local, network-free answer.
+            "/api/portal/human-challenges" -> return WireResponse(201,
+                "{\"challenge\":{\"challengeRef\":\"cognito\",\"prompt\":\"\",\"expiresInSeconds\":3600}}")
+            "/api/portal/password/session" -> return login(body)
+            "/api/portal/password/second-factor" -> return totp(body)
+        }
+        if (session == null) return unavailable()
+        if (body == null) {
+            // Commerce model is config-derived, not on the formal read
+            // surface; legacy is the read-only degradation (web parity).
+            if (path == "/api/portal/commerce/model") return WireResponse(200, "{\"commerceModel\":\"legacy\"}")
+            val mapped = FormalBackend.mapRead(path) ?: return unavailable()
+            val response = executeFormal(mapped, null, session, null, limit)
+            return if (response.status == 200) WireResponse(200, FormalBackend.adaptReadBody(path, response.body))
+                else response
+        }
+        val mapped = FormalBackend.mapWrite(path, body, key) ?: return unavailable()
+        return executeFormal(mapped.path, mapped.body, session, mapped.idempotencyKey, limit)
     }
 
-    override suspend fun request(path: String, body: String?, session: Secret?): WireResponse = withContext(Dispatchers.IO) {
+    private fun unavailable() = WireResponse(503, "{\"error\":{\"code\":\"business_unavailable\"}}")
+
+    private suspend fun login(body: String?): WireResponse {
+        val record = try { org.json.JSONObject(body ?: "") } catch (_: Exception) {
+            throw PortalFailure(PortalFailure.Reason.LOGIN_FAILED)
+        }
+        val account = record.optString("accountId"); val password = record.optString("password")
+        if (account.isBlank() || password.isEmpty()) throw PortalFailure(PortalFailure.Reason.LOGIN_FAILED)
+        return when (val outcome = cognito.login(account, password)) {
+            is CognitoLoginOutcome.Authenticated -> sessionResponse(outcome.tokens)
+            is CognitoLoginOutcome.TotpRequired -> {
+                val reference = "totp_" + java.util.UUID.randomUUID().toString().replace("-", "")
+                synchronized(lock) { pendingTotp[reference] = outcome.cognitoSession to outcome.username }
+                val expires = now().plusSeconds(300)
+                WireResponse(202, org.json.JSONObject().put("challenge", org.json.JSONObject()
+                    .put("status", "second_factor_required")
+                    .put("availableFactors", org.json.JSONArray().put("totp"))
+                    .put("challengeRef", reference)
+                    .put("expiresAt", expires.toString())).toString())
+            }
+        }
+    }
+
+    private suspend fun totp(body: String?): WireResponse {
+        val record = try { org.json.JSONObject(body ?: "") } catch (_: Exception) {
+            throw PortalFailure(PortalFailure.Reason.LOGIN_FAILED)
+        }
+        val pending = synchronized(lock) { pendingTotp.remove(record.optString("challengeRef")) }
+            ?: throw PortalFailure(PortalFailure.Reason.LOGIN_FAILED)
+        return sessionResponse(cognito.totp(pending.first, pending.second, record.optString("code")))
+    }
+
+    /** Confirm the bound account on the formal read surface, then hand
+     *  the repository a session whose reference is the refresh token. */
+    private suspend fun sessionResponse(tokens: CognitoTokens): WireResponse {
+        val refresh = tokens.refreshToken ?: throw PortalFailure(PortalFailure.Reason.PROTOCOL)
+        synchronized(lock) {
+            accessToken = tokens.accessToken
+            accessExpiresAt = now().plusSeconds(tokens.expiresInSeconds)
+            knownRefresh = refresh
+        }
+        val me = withContext(Dispatchers.IO) {
+            executeBounded(client, formalRequest("/api/read/v1/me", null, tokens.accessToken, null), 65536)
+        }
+        if (me.status != 200) return WireResponse(401, "{\"error\":{\"code\":\"unauthorized\"}}")
+        val account = try { org.json.JSONObject(me.body).getJSONObject("account") } catch (_: Exception) {
+            throw PortalFailure(PortalFailure.Reason.PROTOCOL)
+        }
+        val accountId = account.optString("id")
+        if (accountId.isBlank() || account.optString("status") != "active")
+            return WireResponse(401, "{\"error\":{\"code\":\"unauthorized\"}}")
+        val issued = now()
+        // Refresh-token validity on the production client is one day.
+        val expires = issued.plusSeconds(24 * 60 * 60)
+        return WireResponse(200, org.json.JSONObject().put("session", org.json.JSONObject()
+            .put("sessionRef", refresh.value).put("accountId", accountId)
+            .put("issuedAt", issued.toString()).put("expiresAt", expires.toString())).toString())
+    }
+
+    private fun formalRequest(path: String, body: String?, access: Secret, key: String?): Request {
         val builder = Request.Builder().url(policy.apiUrl(path)).header("Accept", "application/json")
-            .header("Cache-Control", "no-store")
-        if (session != null) builder.header("X-Portal-Session", session.value)
+            .header("Cache-Control", "no-store").header("Authorization", "Bearer " + access.value)
+        if (key != null) { require(Regex("[A-Za-z0-9._:-]{1,128}").matches(key)); builder.header("Idempotency-Key", key) }
         if (body != null) builder.post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
-        executeBounded(client, builder.build(), 65536)
+        return builder.build()
+    }
+
+    private suspend fun executeFormal(path: String, body: String?, session: Secret, key: String?, limit: Int): WireResponse {
+        val access = ensureAccess(session, force = false)
+            ?: return WireResponse(401, "{\"error\":{\"code\":\"unauthorized\"}}")
+        val first = withContext(Dispatchers.IO) { executeBounded(client, formalRequest(path, body, access, key), limit) }
+        if (first.status != 401) return first
+        val renewed = ensureAccess(session, force = true)
+            ?: return first
+        if (renewed.value == access.value) return first
+        return withContext(Dispatchers.IO) { executeBounded(client, formalRequest(path, body, renewed, key), limit) }
+    }
+
+    private suspend fun ensureAccess(session: Secret, force: Boolean): Secret? {
+        synchronized(lock) {
+            val current = accessToken; val expiry = accessExpiresAt
+            if (!force && current != null && expiry != null && expiry.isAfter(now().plusSeconds(30))) return current
+        }
+        val refresh = synchronized(lock) { knownRefresh } ?: session
+        val tokens = try { cognito.refresh(refresh) } catch (_: PortalFailure) { return null }
+        synchronized(lock) {
+            accessToken = tokens.accessToken
+            accessExpiresAt = now().plusSeconds(tokens.expiresInSeconds)
+            tokens.refreshToken?.let { knownRefresh = it }
+        }
+        return tokens.accessToken
     }
 }
 /** Separate client never accepts Portal session headers or a shared CookieJar. */

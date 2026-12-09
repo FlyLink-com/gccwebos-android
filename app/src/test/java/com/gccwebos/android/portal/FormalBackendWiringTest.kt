@@ -106,8 +106,9 @@ class FormalBackendWiringTest {
         assertEquals("https://sub.gccwebos.com/sub/a/abc", delivery.getString("subscriptionUrl"))
         val noUrl = """{"items":[{"id":"req1","plan":"monthly","clientTarget":"clash"}]}"""
         assertNull(FormalBackend.subscriptionDeliveryFromRequests(noUrl))
-        assertEquals("""{"planId":"monthly","clientTarget":"clash"}""",
-            FormalBackend.subscriptionGenerateBody(noUrl))
+        val generate = JSONObject(FormalBackend.subscriptionGenerateBody(noUrl)!!)
+        assertEquals("monthly", generate.getString("planId"))
+        assertEquals("clash", generate.getString("clientTarget"))
         assertNull(FormalBackend.subscriptionGenerateBody("""{"items":[]}"""))
         val generated = FormalBackend.subscriptionDeliveryFromGenerate(
             """{"request":{"id":"req1","subscriptionUrl":"https://sub.gccwebos.com/sub/a/xyz"}}""")

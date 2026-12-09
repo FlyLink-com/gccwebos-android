@@ -520,12 +520,10 @@ internal fun ConnectionOverview(
     }
     if (showGuestChoice && !account.authenticated) AlertDialog(
         modifier = Modifier.testTag("usage-guest-guidance"), onDismissRequest = { showGuestChoice = false },
-        title = { Text("开通飞连VPN") }, text = { Text("登录或注册后查看套餐") },
+        title = { Text("开通飞连VPN") }, text = { Text("登录后查看套餐") },
         confirmButton = { Column {
             TextButton({ showGuestChoice = false; openAccount() }, modifier = Modifier.heightIn(min = 48.dp)
                 .testTag("usage-guest-login")) { Text("登录") }
-            TextButton({ showGuestChoice = false; openRegistration() }, modifier = Modifier.heightIn(min = 48.dp)
-                .testTag("usage-guest-register")) { Text("注册") }
         } }, dismissButton = { TextButton({ showGuestChoice = false }) { Text("取消") } })
 }
 

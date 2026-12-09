@@ -76,7 +76,7 @@ class AppShellTest {
         compose.onNodeWithTag("vpn-connect").performScrollTo().performClick()
         compose.onNodeWithTag("usage-guest-guidance").assertExists()
         compose.onNodeWithTag("usage-guest-login").assertIsEnabled()
-        compose.onNodeWithTag("usage-guest-register").assertIsEnabled()
+        compose.onNodeWithTag("usage-guest-register").assertDoesNotExist()
         compose.onNodeWithTag("login-screen").assertDoesNotExist()
         compose.runOnIdle { assertEquals(emptyList<String>(), requests.toList()) }
     }
@@ -161,14 +161,15 @@ class AppShellTest {
         compose.onNodeWithTag("mine-go-login").performScrollTo().performClick()
         compose.onNodeWithTag("login-screen").assertExists()
         compose.onNodeWithTag("login-account").performScrollTo().performTextInput("navigation@example.invalid")
-        compose.onNodeWithTag("login-register").performScrollTo().performClick()
-        compose.onNodeWithTag("registration-form").assertExists()
+        compose.onNodeWithTag("login-register").assertDoesNotExist()
+        compose.onNodeWithTag("login-answer").assertDoesNotExist()
+        compose.onNodeWithTag("registration-form").assertDoesNotExist()
         compose.onNodeWithTag("nav-Connect").performClick()
         compose.onNodeWithTag("page-Connect").assertExists()
         compose.onNodeWithTag("login-screen").assertDoesNotExist()
         compose.runOnIdle {
             assertEquals("navigation@example.invalid", state.account)
-            check(requests.all { it == "/api/portal/human-challenges" })
+            check(requests.isEmpty())
         }
     }
 
@@ -184,12 +185,9 @@ class AppShellTest {
         compose.onNodeWithTag("page-Connect").assertExists()
         compose.onNodeWithTag("usage-guest-guidance").assertDoesNotExist()
         compose.onNodeWithTag("vpn-connect").performScrollTo().performClick()
-        compose.onNodeWithTag("usage-guest-register").performClick()
-        compose.onNodeWithTag("registration-form").assertExists()
-        compose.onNodeWithTag("nav-Connect").performClick()
-        compose.onNodeWithTag("page-Connect").assertExists()
+        compose.onNodeWithTag("usage-guest-register").assertDoesNotExist()
         compose.onNodeWithTag("registration-form").assertDoesNotExist()
-        compose.runOnIdle { check(requests.all { it == "/api/portal/human-challenges" }) }
+        compose.runOnIdle { check(requests.isEmpty()) }
     }
 
     @Test fun anonymousPlansNeverExposePrivateCatalogOrBalanceAndNodesHaveIndependentTab() {
@@ -230,7 +228,7 @@ class AppShellTest {
         compose.onNodeWithTag("page-Profile").assertDoesNotExist()
         compose.onNodeWithTag("nav-Connect").performClick()
         compose.onNodeWithTag("vpn-connect").assertTextEquals("开通飞连VPN").assertIsEnabled()
-        compose.runOnIdle { check(requests.all { it == "/api/portal/human-challenges" }) }
+        compose.runOnIdle { check(requests.isEmpty()) }
     }
 
     private val nodeReads = AtomicInteger()

@@ -2,6 +2,9 @@ package com.gccwebos.android.portal
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 
 /**
@@ -214,10 +217,95 @@ internal object FormalBackend {
 
     private fun adaptOverview(record: JSONObject): String {
         val entitlements = record.optJSONArray("entitlements")
-        // Credential delivery is not on the formal surface yet, so an
-        // existing entitlement cannot be presented as a deliverable
-        // resource; reconciliation is the honest existing state.
-        val state = if (entitlements == null || entitlements.length() == 0) "none" else "reconciliation_required"
+        if (entitlements == null || entitlements.length() == 0)
+            return JSONObject().put("resource", JSONObject().put("state", "none")).toString()
+        val now = Instant.now()
+        var malformedActive = false
+        for (index in 0 until entitlements.length()) {
+            val row = entitlements.optJSONObject(index) ?: continue
+            if (row.optString("status") != "active") continue
+            val id = row.optString("id"); val plan = row.optString("plan")
+            val from = parseInstant(row.optString("validFrom"))
+            val until = parseInstant(row.optString("validUntil"))
+            if (id.isBlank() || plan.isBlank() || from == null || until == null || from >= until) {
+                malformedActive = true; continue
+            }
+            if (now < from || now >= until) continue
+            val traffic = row.optLong("trafficLimitBytes", 0).coerceAtLeast(0)
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(id.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+            val resource = JSONObject()
+                .put("state", "available")
+                .put("plan", JSONObject().put("id", plan)
+                    .put("durationDays", ChronoUnit.DAYS.between(from, until).coerceAtLeast(1))
+                    .put("monthlyTrafficGb", traffic / 1_000_000_000.0))
+                .put("validUntil", formatInstant(until))
+                // Subscription delivery is on the formal surface now
+                // (requests/generate); setup is translated in transport.
+                .put("setupAvailable", true)
+                .put("resourceRef", "resource_$digest")
+                .put("usage", JSONObject()
+                    .put("totalBytes", traffic)
+                    .put("usedBytes", JSONObject.NULL)
+                    .put("remainingBytes", JSONObject.NULL)
+                    .put("collectionStatus", "pending")
+                    .put("updatedAt", JSONObject.NULL)
+                    .put("cycleStartedAt", formatInstant(from))
+                    .put("cycleEndsAt", formatInstant(until)))
+            return JSONObject().put("resource", resource).toString()
+        }
+        val state = if (malformedActive) "reconciliation_required" else "none"
         return JSONObject().put("resource", JSONObject().put("state", state)).toString()
     }
+
+    private fun parseInstant(value: String): Instant? =
+        try { Instant.parse(value) } catch (_: Exception) { null }
+
+    private fun formatInstant(value: Instant): String =
+        java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
+            .withZone(java.time.ZoneOffset.UTC).format(value)
+
+    private val planIds = setOf("trial", "monthly", "monthly_basic", "monthly_plus", "yearly")
+
+    /** Delivery body from a subscription/requests list, if a current URL exists. */
+    fun subscriptionDeliveryFromRequests(body: String): String? {
+        val items = try { JSONObject(body).optJSONArray("items") } catch (_: Exception) { null }
+            ?: return null
+        for (index in 0 until items.length()) {
+            val item = items.optJSONObject(index) ?: continue
+            val url = item.optString("subscriptionUrl")
+            if (url.isNotBlank()) return deliveryBody(item.optString("id").ifBlank { "formal" }, url)
+        }
+        return null
+    }
+
+    /** Generate request body derived from the first eligible order row. */
+    fun subscriptionGenerateBody(body: String): String? {
+        val items = try { JSONObject(body).optJSONArray("items") } catch (_: Exception) { null }
+            ?: return null
+        for (index in 0 until items.length()) {
+            val item = items.optJSONObject(index) ?: continue
+            val plan = item.optString("plan")
+            if (plan !in planIds) continue
+            val target = item.optString("clientTarget").takeIf { it == "clash" || it == "karing" }
+                ?: "clash"
+            return JSONObject().put("planId", plan).put("clientTarget", target).toString()
+        }
+        return null
+    }
+
+    /** Delivery body from a generate/reveal response ({request:{...}}). */
+    fun subscriptionDeliveryFromGenerate(body: String): String? {
+        val request = try { JSONObject(body).optJSONObject("request") } catch (_: Exception) { null }
+            ?: return null
+        val url = request.optString("subscriptionUrl")
+        if (url.isBlank()) return null
+        return deliveryBody(request.optString("id").ifBlank { "formal" }, url)
+    }
+
+    private fun deliveryBody(handoffRef: String, url: String): String =
+        JSONObject().put("delivery", JSONObject()
+            .put("handoffRef", handoffRef)
+            .put("kind", "subscription_url")
+            .put("subscriptionUrl", url)).toString()
 }

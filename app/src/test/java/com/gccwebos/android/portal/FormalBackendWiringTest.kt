@@ -82,5 +82,36 @@ class FormalBackendWiringTest {
         assertEquals("reconciliation_required", JSONObject(FormalBackend.adaptReadBody(
             "/api/portal/resources/current/overview", """{"entitlements":[{"status":"active"}]}"""))
             .getJSONObject("resource").getString("state"))
+        val from = Instant.now().minusSeconds(86400)
+        val until = Instant.now().plusSeconds(29 * 86400)
+        val available = JSONObject(FormalBackend.adaptReadBody(
+            "/api/portal/resources/current/overview",
+            """{"entitlements":[{"id":"ent1","plan":"monthly","status":"active",
+              "validFrom":"$from","validUntil":"$until","trafficLimitBytes":53687091200}]}"""))
+            .getJSONObject("resource")
+        assertEquals("available", available.getString("state"))
+        assertTrue(available.getBoolean("setupAvailable"))
+        assertTrue(Regex("resource_[a-f0-9]{64}").matches(available.getString("resourceRef")))
+        // The adapted overview must satisfy the strict resource parser.
+        assertTrue(PortalJson.resource(JSONObject().put("resource", available).toString())
+            is Resource.Available)
+    }
+
+    @Test fun subscriptionDeliveryTranslationUsesCurrentUrlThenGenerate() {
+        val withUrl = """{"items":[{"id":"req1","plan":"monthly","clientTarget":"clash",
+          "subscriptionUrl":"https://sub.gccwebos.com/sub/a/abc"}]}"""
+        val delivery = JSONObject(FormalBackend.subscriptionDeliveryFromRequests(withUrl)!!)
+            .getJSONObject("delivery")
+        assertEquals("subscription_url", delivery.getString("kind"))
+        assertEquals("https://sub.gccwebos.com/sub/a/abc", delivery.getString("subscriptionUrl"))
+        val noUrl = """{"items":[{"id":"req1","plan":"monthly","clientTarget":"clash"}]}"""
+        assertNull(FormalBackend.subscriptionDeliveryFromRequests(noUrl))
+        assertEquals("""{"planId":"monthly","clientTarget":"clash"}""",
+            FormalBackend.subscriptionGenerateBody(noUrl))
+        assertNull(FormalBackend.subscriptionGenerateBody("""{"items":[]}"""))
+        val generated = FormalBackend.subscriptionDeliveryFromGenerate(
+            """{"request":{"id":"req1","subscriptionUrl":"https://sub.gccwebos.com/sub/a/xyz"}}""")
+        assertEquals("https://sub.gccwebos.com/sub/a/xyz",
+            JSONObject(generated!!).getJSONObject("delivery").getString("subscriptionUrl"))
     }
 }

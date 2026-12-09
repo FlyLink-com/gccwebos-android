@@ -73,6 +73,26 @@ internal class HttpsPortalTransport(
             "/api/portal/password/second-factor" -> return totp(body)
         }
         if (session == null) return unavailable()
+        // Formal subscription delivery: setup reads the current order
+        // list (stored URL wins, so a reset link is what imports) and
+        // only mints via generate when no URL exists yet. The formal
+        // surface has no ack; delivery is already stored server-side.
+        if (path == "/api/portal/resources/current/setup/ack") return WireResponse(204, "")
+        if (path == "/api/portal/resources/current/setup") {
+            val list = executeFormal("/api/read/v1/me/subscription/requests", null, session, null, limit)
+            if (list.status != 200) return list
+            FormalBackend.subscriptionDeliveryFromRequests(list.body)?.let {
+                return WireResponse(200, it)
+            }
+            val generateBody = FormalBackend.subscriptionGenerateBody(list.body)
+                ?: return unavailable()
+            val generated = executeFormal("/api/write/v1/me/subscription/generate",
+                generateBody, session, null, limit)
+            if (generated.status != 200) return generated
+            val delivery = FormalBackend.subscriptionDeliveryFromGenerate(generated.body)
+                ?: return unavailable()
+            return WireResponse(200, delivery)
+        }
         if (body == null) {
             // Commerce model is config-derived, not on the formal read
             // surface; legacy is the read-only degradation (web parity).

@@ -322,7 +322,8 @@ class PortalRepository(private val transport: PortalTransport, private val store
                 // Offline preview projects the first supported node, never an
                 // excluded unsupported type or provider notice at index 0.
                 val previewIndex = if (selection != null) selected.index
-                    else nodes.firstOrNull { !it.info && it.supported }?.index ?: -1
+                    else (nodes.firstOrNull { !it.info && it.supported }
+                        ?: nodes.firstOrNull { !it.info })?.index ?: -1
                 val projected = try { SafeProxyConfig.project(raw, previewIndex) }
                     catch (failure: UnsafeProxyConfiguration) {
                         if (allowHostnamePreparation && onPrepared == null &&

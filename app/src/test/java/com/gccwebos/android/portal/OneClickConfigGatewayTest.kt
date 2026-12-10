@@ -172,14 +172,20 @@ class OneClickConfigGatewayTest {
         assertEquals(2, failed.reads); assertEquals(0, failed.writes)
     }
 
-    @Test fun emptyAndMixedUnsupportedArtifactsNeverProduceARandomSelection() = runTest {
-        for (bytes in listOf("proxies: []".toByteArray(),
-            artifact("192.0.2.10", "192.0.2.11").toString(Charsets.UTF_8).replaceFirst("type: ss", "type: vmess").toByteArray())) {
-            val f = Fixture(); f.bytes = bytes
-            assertEquals(ConfigPreparation.Unavailable(PreparationFailure.UNSUPPORTED), f.gateway.prepare(SelectionIntent.Choose))
-            assertNull(f.manager.nodeSelectionSnapshot().selected)
-            assertEquals(1, f.reads); assertEquals(0, f.writes)
-        }
+    @Test fun emptyArtifactUnavailableAndMixedUnsupportedSelectsOnlySupported() = runTest {
+        val empty = Fixture(); empty.bytes = "proxies: []".toByteArray()
+        assertEquals(ConfigPreparation.Unavailable(PreparationFailure.UNSUPPORTED), empty.gateway.prepare(SelectionIntent.Choose))
+        assertNull(empty.manager.nodeSelectionSnapshot().selected)
+        assertEquals(1, empty.reads); assertEquals(0, empty.writes)
+        // The vmess entry is excluded; one-click can only pick the ss node.
+        val mixed = Fixture()
+        mixed.bytes = artifact("192.0.2.10", "192.0.2.11").toString(Charsets.UTF_8)
+            .replaceFirst("type: ss", "type: vmess").toByteArray()
+        val prepared = mixed.gateway.prepare(SelectionIntent.Choose) as ConfigPreparation.Ready
+        prepared.config.close()
+        assertEquals(1, mixed.manager.nodeSelectionSnapshot().choices.size)
+        assertNotNull(mixed.manager.nodeSelectionSnapshot().selected)
+        assertEquals(2, mixed.reads); assertEquals(0, mixed.writes)
     }
 
     @Test fun userChoiceMadeDuringDiscoveryRevokesThatRequestWithoutBeingOverwritten() = runTest {

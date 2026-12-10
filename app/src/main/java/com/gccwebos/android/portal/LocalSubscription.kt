@@ -1230,6 +1230,7 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
         val nodes = if (allowHostnamePreparation) SafeProxyConfig.validateForPreparation(raw) else {
             val inspected = SafeProxyConfig.inspect(raw)
             val preview = inspected.firstOrNull { !it.info && it.supported }
+                ?: inspected.firstOrNull { !it.info }
                 ?: throw UnsafeProxyConfiguration(SafeProxyConfig.RejectionReason.Protocol)
             SafeProxyConfig.project(raw, preview.index).fill(0)
             // Unsupported protocol types are excluded from the node list;

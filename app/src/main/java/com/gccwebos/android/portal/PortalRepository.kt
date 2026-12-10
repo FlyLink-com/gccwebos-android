@@ -33,7 +33,8 @@ class PortalRepository(private val transport: PortalTransport, private val store
     manualSources: ManualSourceStore? = null,
     externalSubscription: SubscriptionSource = ManualSubscriptionTransport(),
     nodeChoices: NodeChoiceStore? = null,
-    nodeOverrides: NodeOverrideStore? = null) {
+    nodeOverrides: NodeOverrideStore? = null,
+    private val passwordGateway: PasswordGateway = HttpsPasswordGateway()) {
     val localSubscriptions = LocalSubscriptionManager(store, profiles, subscription, policy, now,
         allowHostnamePreparation = allowHostnamePreparation, manualSources = manualSources, externalSource = externalSubscription,
         nodeChoices = nodeChoices, nodeOverrides = nodeOverrides)
@@ -173,6 +174,16 @@ class PortalRepository(private val transport: PortalTransport, private val store
         expectCurrent(response, setOf(200), epoch); checkGeneration(epoch); activeSession()
         PortalJson.security(response.body)
     } }
+    /** Forgot-password email code; unauthenticated, no session touched. */
+    suspend fun forgotPassword(email: String) = passwordGateway.forgot(email)
+    suspend fun confirmForgotPassword(email: String, code: String, newPassword: String) =
+        passwordGateway.confirm(email, code, newPassword)
+    /** Signed-in change: bound to the exact active session generation. */
+    suspend fun changePassword(current: String, newPassword: String): Unit = mutex.withLock {
+        val epoch = generation.get(); val active = activeSession()
+        passwordGateway.change(active.token, current, newPassword)
+        checkGeneration(epoch); activeSession()
+    }
     suspend fun refresh(): Resource = mutex.withLock { guarded { refreshLocked() } }
     private suspend fun refreshLocked(epoch: Long = generation.get()): Resource = refreshOverviewLocked(epoch).resource
     /** Existing import refresh semantics, now carrying the identity of that exact read. */

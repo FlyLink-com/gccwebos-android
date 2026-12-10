@@ -565,6 +565,9 @@ internal class AccountController(private val repository: PortalRepository, priva
         }
         importStatus = null; importRejection = null; deliveryReceived = false; resource = null
         try {
+            diagLog("loadResource sourceKind=" + repository.localSubscriptions.sourceKind() +
+                " hasProfile=" + localSubscription.hasProfile + " nodes=" + localSubscription.nodes.size +
+                " pendingRecovery=" + repository.hasPendingLegacyRecovery())
             if (repository.localSubscriptions.sourceKind() != ManualSourceKind.LegacyRemote ||
                 localSubscription.hasProfile && localSubscription.nodes.isNotEmpty() &&
                 !repository.hasPendingLegacyRecovery()) {

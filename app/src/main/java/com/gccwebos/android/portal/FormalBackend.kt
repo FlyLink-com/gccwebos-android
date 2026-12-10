@@ -289,12 +289,37 @@ internal object FormalBackend {
         return "items=" + items.length() + " withUrl=" + withUrl + " statuses=" + statuses + " plans=" + plans
     }
 
-    /** Delivery body from a subscription/requests list, if a current URL exists. */
-    fun subscriptionDeliveryFromRequests(body: String): String? {
+    /**
+     * Request rows that can still carry a live link, newest entitlement
+     * first. The list endpoint returns every historical row oldest-first
+     * with its stored URL, so taking the first URL resurrects an expired
+     * or superseded link. Rows without status/date fields stay eligible
+     * (older projections); explicitly ineligible rows are excluded.
+     */
+    private fun eligibleRequests(body: String): List<JSONObject> {
         val items = try { JSONObject(body).optJSONArray("items") } catch (_: Exception) { null }
-            ?: return null
+            ?: return emptyList()
+        val now = Instant.now()
+        val rows = mutableListOf<JSONObject>()
         for (index in 0 until items.length()) {
             val item = items.optJSONObject(index) ?: continue
+            val status = item.optString("status")
+            if (status.isNotBlank() && status !in setOf("delivered", "issued")) continue
+            val from = parseInstant(item.optString("validFrom"))
+            if (from != null && from > now) continue
+            val until = parseInstant(item.optString("validUntil"))
+                ?: parseInstant(item.optString("expiresAt"))
+            if (until != null && until <= now) continue
+            rows += item
+        }
+        return rows.sortedWith(compareByDescending<JSONObject> {
+            parseInstant(it.optString("validUntil")) ?: parseInstant(it.optString("expiresAt")) ?: Instant.MIN
+        }.thenByDescending { it.optString("updatedAt") })
+    }
+
+    /** Delivery body from a subscription/requests list, if a current URL exists. */
+    fun subscriptionDeliveryFromRequests(body: String): String? {
+        for (item in eligibleRequests(body)) {
             val url = item.optString("subscriptionUrl")
             if (url.isNotBlank()) return deliveryBody(item.optString("id").ifBlank { "formal" }, url)
         }
@@ -305,8 +330,10 @@ internal object FormalBackend {
     fun subscriptionGenerateBody(body: String): String? {
         val items = try { JSONObject(body).optJSONArray("items") } catch (_: Exception) { null }
             ?: return null
-        for (index in 0 until items.length()) {
-            val item = items.optJSONObject(index) ?: continue
+        val all = (0 until items.length()).mapNotNull { items.optJSONObject(it) }
+        // Prefer an eligible row; the server re-checks eligibility, so a
+        // historical row is only a last-resort plan hint.
+        for (item in eligibleRequests(body) + all) {
             val plan = item.optString("plan")
             if (plan !in planIds) continue
             val target = item.optString("clientTarget").takeIf { it == "clash" || it == "karing" }

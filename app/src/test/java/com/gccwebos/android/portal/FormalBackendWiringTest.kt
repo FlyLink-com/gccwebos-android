@@ -116,6 +116,30 @@ class FormalBackendWiringTest {
             JSONObject(generated!!).getJSONObject("delivery").getString("subscriptionUrl"))
     }
 
+    @Test fun subscriptionDeliverySkipsIneligibleHistoricalRows() {
+        // List is oldest-first with stored URLs on every row; the first
+        // URL is a superseded link and must not win over the live one.
+        val body = """{"items":[
+          {"id":"old","plan":"monthly","clientTarget":"clash","status":"expired",
+           "validUntil":"2020-01-01T00:00:00.000Z",
+           "subscriptionUrl":"https://sub.flinkvpn.com/sub/a/old"},
+          {"id":"newer","plan":"monthly","clientTarget":"clash","status":"delivered",
+           "validUntil":"2999-01-01T00:00:00.000Z",
+           "subscriptionUrl":"https://sub.flinkvpn.com/sub/a/newer"},
+          {"id":"older","plan":"yearly","clientTarget":"clash","status":"issued",
+           "validUntil":"2998-01-01T00:00:00.000Z",
+           "subscriptionUrl":"https://sub.flinkvpn.com/sub/a/older"}]}"""
+        val delivery = JSONObject(FormalBackend.subscriptionDeliveryFromRequests(body)!!)
+            .getJSONObject("delivery")
+        assertEquals("https://sub.flinkvpn.com/sub/a/newer",
+            delivery.getString("subscriptionUrl"))
+        val noUrl = """{"items":[
+          {"id":"old","plan":"monthly","clientTarget":"clash","status":"revoked",
+           "validUntil":"2999-01-01T00:00:00.000Z",
+           "subscriptionUrl":"https://sub.flinkvpn.com/sub/a/old"}]}"""
+        assertNull(FormalBackend.subscriptionDeliveryFromRequests(noUrl))
+    }
+
     @Test fun referralProfileAdaptationPreservesPolicyAndAttribution() {
         val adapted = JSONObject(FormalBackend.adaptReadBody("/api/portal/referral/profile",
             """{"profile":{"eligible":true,"linkPath":"/r/${"A".repeat(32)}",

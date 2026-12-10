@@ -89,9 +89,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 
+/** Current subscription origin plus the legacy origin retained for old links. */
+internal val productionSubscriptionOrigins = setOf(
+    "https://sub.flinkvpn.com",
+    "https://sub.gccwebos.com",
+)
+
 /** Source-confirmed origins; constructing a client does not contact production. */
 internal fun productionRepository(context: Context): PortalRepository {
-    val policy = OriginPolicy("https://portal.gccwebos.com", setOf("https://sub.gccwebos.com"))
+    val policy = OriginPolicy("https://portal.gccwebos.com", productionSubscriptionOrigins)
     return PortalRepository(HttpsPortalTransport(policy), EncryptedDeliveryStore(context), policy, SystemClock::elapsedRealtime,
         sessions = EncryptedSessionStore(context), profiles = EncryptedLocalProfileStore(context),
         allowHostnamePreparation = BuildConfig.CONNECTION_ENDPOINT_HOSTNAME,

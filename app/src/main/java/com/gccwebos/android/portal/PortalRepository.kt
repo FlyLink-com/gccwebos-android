@@ -510,7 +510,6 @@ class PortalRepository(private val transport: PortalTransport, private val store
             } else if (staged.candidate.url == null) {
                 expectCurrent(reveal, setOf(200), epoch)
             } else {
-                diagLog("setup re-reveal status=" + reveal.status + " keeping cached delivery")
             }
         }
         if (staged.candidate.pendingAck) {

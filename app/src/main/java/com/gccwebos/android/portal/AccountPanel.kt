@@ -565,9 +565,6 @@ internal class AccountController(private val repository: PortalRepository, priva
         }
         importStatus = null; importRejection = null; deliveryReceived = false; resource = null
         try {
-            diagLog("loadResource sourceKind=" + repository.localSubscriptions.sourceKind() +
-                " hasProfile=" + localSubscription.hasProfile + " nodes=" + localSubscription.nodes.size +
-                " pendingRecovery=" + repository.hasPendingLegacyRecovery())
             if (repository.localSubscriptions.sourceKind() != ManualSourceKind.LegacyRemote ||
                 localSubscription.hasProfile && localSubscription.nodes.isNotEmpty() &&
                 !repository.hasPendingLegacyRecovery()) {
@@ -579,7 +576,6 @@ internal class AccountController(private val repository: PortalRepository, priva
                     throw CancellationException("Resource observation owner changed")
                 // onOverview already published the ordered resource. Do not overwrite it
                 // again after setup/download with a possibly superseded snapshot.
-                diagLog( "import status=" + snapshot.status + " nodes=" + snapshot.nodes.size + " rejection=" + snapshot.rejection)
                 importStatus = snapshot.status
                 importRejection = snapshot.rejection
                 nodes = snapshot.nodes
@@ -642,7 +638,6 @@ internal class AccountController(private val repository: PortalRepository, priva
             try { action() }
             catch (failure: CancellationException) { throw failure }
             catch (failure: PortalFailure) {
-                diagLog( "account op failure reason=" + failure.reason + " recovery=" + failure.recoveryCause)
                 if (current != operation) return@launch
                 if (failure.reason == PortalFailure.Reason.SESSION_EXPIRED) {
                     account = if (authenticated) displayEmail.orEmpty() else ""

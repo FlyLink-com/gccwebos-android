@@ -275,12 +275,37 @@ internal object FormalBackend {
 
     private val planIds = setOf("trial", "monthly", "monthly_basic", "monthly_plus", "yearly")
 
-    /** Delivery body from a subscription/requests list, if a current URL exists. */
-    fun subscriptionDeliveryFromRequests(body: String): String? {
+    /**
+     * Request rows that can still carry a live link, newest entitlement
+     * first. The list endpoint returns every historical row oldest-first
+     * with its stored URL, so taking the first URL resurrects an expired
+     * or superseded link. Rows without status/date fields stay eligible
+     * (older projections); explicitly ineligible rows are excluded.
+     */
+    private fun eligibleRequests(body: String): List<JSONObject> {
         val items = try { JSONObject(body).optJSONArray("items") } catch (_: Exception) { null }
-            ?: return null
+            ?: return emptyList()
+        val now = Instant.now()
+        val rows = mutableListOf<JSONObject>()
         for (index in 0 until items.length()) {
             val item = items.optJSONObject(index) ?: continue
+            val status = item.optString("status")
+            if (status.isNotBlank() && status !in setOf("delivered", "issued")) continue
+            val from = parseInstant(item.optString("validFrom"))
+            if (from != null && from > now) continue
+            val until = parseInstant(item.optString("validUntil"))
+                ?: parseInstant(item.optString("expiresAt"))
+            if (until != null && until <= now) continue
+            rows += item
+        }
+        return rows.sortedWith(compareByDescending<JSONObject> {
+            parseInstant(it.optString("validUntil")) ?: parseInstant(it.optString("expiresAt")) ?: Instant.MIN
+        }.thenByDescending { it.optString("updatedAt") })
+    }
+
+    /** Delivery body from a subscription/requests list, if a current URL exists. */
+    fun subscriptionDeliveryFromRequests(body: String): String? {
+        for (item in eligibleRequests(body)) {
             val url = item.optString("subscriptionUrl")
             if (url.isNotBlank()) return deliveryBody(item.optString("id").ifBlank { "formal" }, url)
         }
@@ -291,8 +316,10 @@ internal object FormalBackend {
     fun subscriptionGenerateBody(body: String): String? {
         val items = try { JSONObject(body).optJSONArray("items") } catch (_: Exception) { null }
             ?: return null
-        for (index in 0 until items.length()) {
-            val item = items.optJSONObject(index) ?: continue
+        val all = (0 until items.length()).mapNotNull { items.optJSONObject(it) }
+        // Prefer an eligible row; the server re-checks eligibility, so a
+        // historical row is only a last-resort plan hint.
+        for (item in eligibleRequests(body) + all) {
             val plan = item.optString("plan")
             if (plan !in planIds) continue
             val target = item.optString("clientTarget").takeIf { it == "clash" || it == "karing" }
@@ -311,9 +338,18 @@ internal object FormalBackend {
         return deliveryBody(request.optString("id").ifBlank { "formal" }, url)
     }
 
-    private fun deliveryBody(handoffRef: String, url: String): String =
-        JSONObject().put("delivery", JSONObject()
-            .put("handoffRef", handoffRef)
+    private fun deliveryBody(handoffRef: String, url: String): String {
+        // The legacy recovery journal only accepts handoff refs of the
+        // form legacy_setup_<sha256>; the formal request id is not one,
+        // and saving the journal then fails as STORAGE before any
+        // download. Derive a stable compliant ref from the request id;
+        // the formal ack is a local no-op and never sends it upstream.
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(handoffRef.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return JSONObject().put("delivery", JSONObject()
+            .put("handoffRef", "legacy_setup_$digest")
             .put("kind", "subscription_url")
             .put("subscriptionUrl", url)).toString()
+    }
 }

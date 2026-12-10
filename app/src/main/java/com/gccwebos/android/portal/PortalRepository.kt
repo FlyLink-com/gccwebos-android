@@ -405,7 +405,7 @@ class PortalRepository(private val transport: PortalTransport, private val store
         guarded {
             require(ReferralJson.validRequest(path, body))
             val epoch = generation.get(); val active = activeSession()
-            require(Regex("[a-z][a-z0-9_]{2,95}").matches(active.token.value))
+            require(active.token.value.isNotBlank() && active.token.value.length <= 8192 && active.token.value.none { it.isISOControl() })
             if (expectedSession != null && expectedSession != sessionBinding(active.token)) throw CancellationException("Referral session changed")
             val response = transport.referral(path, body, active.token)
             currentCoroutineContext().ensureActive(); checkGeneration(epoch); activeSession()
@@ -453,12 +453,13 @@ class PortalRepository(private val transport: PortalTransport, private val store
                     throw PortalFailure(PortalFailure.Reason.RECOVERY_REQUIRED, PortalFailure.RecoveryCause.MODEL_CHANGED)
                 acquireLocked(resource, epoch)?.let { ImportDelivery(it) }
             }
-            CommerceModel.LEGACY -> acquireLegacyImportLocked(resource, overview, epoch, active, clearVersion)
+            CommerceModel.LEGACY -> acquireLegacyImportLocked(resource, overview, epoch, active, clearVersion,
+                refreshDelivery = localSubscriptions.snapshot().nodes.isEmpty())
         }
     }
 
     private suspend fun acquireLegacyImportLocked(resource: Resource.Available, overview: BoundAccountOverview,
-        epoch: Long, active: Session, clearVersion: Long): ImportDelivery? {
+        epoch: Long, active: Session, clearVersion: Long, refreshDelivery: Boolean = false): ImportDelivery? {
         var journal = store.readLegacyRecovery()
         val binding = sessionBinding(active.token)
         val main = store.read()
@@ -487,18 +488,27 @@ class PortalRepository(private val transport: PortalTransport, private val store
                 !sameDeliveryRecord(current.candidate, staged.candidate) || current.phase != staged.phase)
                 throw PortalFailure(PortalFailure.Reason.RECOVERY_REQUIRED, PortalFailure.RecoveryCause.JOURNAL_CONFLICT)
         }
-        if (staged.candidate.url == null) {
+        // A cached candidate URL can be a superseded link (reset/rotation)
+        // while the journal stays reusable for the whole session. When the
+        // cached profile has no nodes, re-reveal the current stored URL;
+        // the formal setup reveal is repeatable. A non-200 reveal keeps the
+        // cached candidate so an offline import can still be attempted.
+        if (staged.candidate.url == null ||
+            refreshDelivery && staged.phase == LegacyRecoveryPhase.ACKNOWLEDGED) {
             val reveal = transport.request("/api/portal/resources/current/setup",
                 JSONObject().put("idempotencyKey", staged.candidate.operationKey).toString(), active.token)
-            expectCurrent(reveal, setOf(200), epoch)
-            currentCoroutineContext().ensureActive()
-            val received = PortalJson.delivery(reveal.body, staged.candidate, policy)
-            synchronized(activationLock) {
-                localSubscriptions.withClearVersion(clearVersion) {
-                    checkStage()
-                    staged = LegacyRecoveryJournal(staged.original, received, LegacyRecoveryPhase.REVEALED)
-                    store.saveLegacyRecovery(staged)
+            if (reveal.status == 200) {
+                currentCoroutineContext().ensureActive()
+                val received = PortalJson.delivery(reveal.body, staged.candidate, policy)
+                synchronized(activationLock) {
+                    localSubscriptions.withClearVersion(clearVersion) {
+                        checkStage()
+                        staged = LegacyRecoveryJournal(staged.original, received, LegacyRecoveryPhase.REVEALED)
+                        store.saveLegacyRecovery(staged)
+                    }
                 }
+            } else if (staged.candidate.url == null) {
+                expectCurrent(reveal, setOf(200), epoch)
             }
         }
         if (staged.candidate.pendingAck) {

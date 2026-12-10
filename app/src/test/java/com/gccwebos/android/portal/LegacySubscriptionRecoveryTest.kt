@@ -121,7 +121,8 @@ class LegacySubscriptionRecoveryTest {
                 "/api/portal/resources/current/setup" -> {
                     assertEquals(setOf("idempotencyKey"), JSONObject(body!!).keys().asSequence().toSet())
                     val stage = requireNotNull(store.journal)
-                    assertEquals(LegacyRecoveryPhase.ATTEMPT, stage.phase)
+                    assertTrue(stage.phase == LegacyRecoveryPhase.ATTEMPT ||
+                        stage.phase == LegacyRecoveryPhase.ACKNOWLEDGED)
                     assertEquals(stage.candidate.operationKey, JSONObject(body).getString("idempotencyKey"))
                     WireResponse(setupStatus, """{"delivery":{"handoffRef":"$handoff","kind":"subscription_url","subscriptionUrl":"$url"}}""")
                 }
@@ -342,13 +343,15 @@ class LegacySubscriptionRecoveryTest {
         assertEquals(1, h.ackCalls().map { JSONObject(it.body!!).getString("handoffRef") }.distinct().size)
     }
 
-    @Test fun failedDownloadRetainsAcknowledgedStageAndDoesNotRevealOrAckAgain() = runTest {
+    @Test fun failedDownloadRetainsAcknowledgedStageAndRevealsCurrentUrlOnRetry() = runTest {
         val h = Harness(); val old = h.old(); h.login(); h.downloadFailure = PortalFailure.Reason.NETWORK
         failure(PortalFailure.Reason.NETWORK) { h.repo.refreshAndImport() }
         assertSame(old, h.store.value); assertEquals(LegacyRecoveryPhase.ACKNOWLEDGED, h.store.journal!!.phase)
         h.downloadFailure = null
         assertEquals(ImportStatus.IMPORTED, h.repo.refreshAndImport().status); h.assertImported()
-        assertEquals(1, h.setupCalls().size); assertEquals(1, h.ackCalls().size); assertEquals(2, h.downloads)
+        // Nodes are still empty, so the retry re-reveals the current stored
+        // URL instead of reusing a possibly superseded candidate.
+        assertEquals(2, h.setupCalls().size); assertEquals(2, h.ackCalls().size); assertEquals(2, h.downloads)
     }
 
     @Test fun unsafeDownloadedConfigurationNeverReplacesOriginalOrPublishesProfile() = runTest {

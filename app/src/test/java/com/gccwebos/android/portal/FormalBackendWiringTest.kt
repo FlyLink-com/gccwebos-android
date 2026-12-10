@@ -115,4 +115,15 @@ class FormalBackendWiringTest {
         assertEquals("https://sub.gccwebos.com/sub/a/xyz",
             JSONObject(generated!!).getJSONObject("delivery").getString("subscriptionUrl"))
     }
+
+    @Test fun productionSubscriptionOriginsAcceptCurrentAndLegacyLinksOnly() {
+        val policy = OriginPolicy("https://portal.gccwebos.com", productionSubscriptionOrigins)
+        assertEquals("https://sub.flinkvpn.com/sub/a/abc.yaml",
+            policy.subscription("https://sub.flinkvpn.com/sub/a/abc.yaml"))
+        assertEquals("https://sub.gccwebos.com/sub/a/abc.yaml",
+            policy.subscription("https://sub.gccwebos.com/sub/a/abc.yaml"))
+        assertThrows(IllegalArgumentException::class.java) {
+            policy.subscription("https://sub.example.com/sub/a/abc.yaml")
+        }
+    }
 }

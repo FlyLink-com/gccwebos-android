@@ -209,9 +209,10 @@ internal object FormalBackend {
 
     private fun adaptReferralProfile(record: JSONObject): String {
         val profile = record.optJSONObject("profile") ?: JSONObject()
-        // Policy/attribution config is not projected by the formal read;
-        // null is the contract's explicit "unavailable".
-        profile.put("policy", JSONObject.NULL).put("attributionDays", JSONObject.NULL)
+        // Preserve the Worker's policy/attribution projection; only a
+        // genuinely absent field is the contract's explicit "unavailable".
+        if (!profile.has("policy")) profile.put("policy", JSONObject.NULL)
+        if (!profile.has("attributionDays")) profile.put("attributionDays", JSONObject.NULL)
         return JSONObject().put("profile", profile).toString()
     }
 

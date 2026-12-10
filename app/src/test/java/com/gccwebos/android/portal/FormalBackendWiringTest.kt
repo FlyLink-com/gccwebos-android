@@ -130,6 +130,19 @@ class FormalBackendWiringTest {
         assertTrue(absent.isNull("attributionDays"))
     }
 
+    @Test fun referralProfileAdaptationAcceptsFlatShape() {
+        val flat = JSONObject(FormalBackend.adaptReadBody("/api/portal/referral/profile",
+            """{"eligible":true,"linkPath":"/r/${"B".repeat(32)}","policy":null,"attributionDays":30}"""))
+            .getJSONObject("profile")
+        assertTrue(flat.getBoolean("eligible"))
+        assertEquals("/r/" + "B".repeat(32), flat.getString("linkPath"))
+        assertEquals(30, flat.getInt("attributionDays"))
+        val generated = JSONObject(FormalBackend.adaptWriteBody("/api/portal/referral/link",
+            """{"eligible":true,"linkPath":"/r/${"C".repeat(32)}","policy":null,"attributionDays":30}"""))
+            .getJSONObject("profile")
+        assertEquals("/r/" + "C".repeat(32), generated.getString("linkPath"))
+    }
+
     @Test fun productionSubscriptionOriginsAcceptCurrentAndLegacyLinksOnly() {
         val policy = OriginPolicy("https://portal.gccwebos.com", productionSubscriptionOrigins)
         assertEquals("https://sub.flinkvpn.com/sub/a/abc.yaml",

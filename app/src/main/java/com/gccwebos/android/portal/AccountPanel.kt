@@ -561,7 +561,8 @@ internal class AccountController(private val repository: PortalRepository, priva
         importStatus = null; importRejection = null; deliveryReceived = false; resource = null
         try {
             if (repository.localSubscriptions.sourceKind() != ManualSourceKind.LegacyRemote ||
-                localSubscription.hasProfile && !repository.hasPendingLegacyRecovery()) {
+                localSubscription.hasProfile && localSubscription.nodes.isNotEmpty() &&
+                !repository.hasPendingLegacyRecovery()) {
                 // Wallet login never silently replaces a separately saved local VPN capability.
                 publish(repository.refreshWithObservation())
             } else {

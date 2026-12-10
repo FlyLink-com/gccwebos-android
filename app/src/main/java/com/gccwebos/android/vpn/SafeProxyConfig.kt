@@ -31,7 +31,7 @@ object SafeProxyConfig {
         NodeOptionMaxUdpRelayPacketSize, NodeOptionFastOpen, NodeOptionMaxOpenStreams,
         Endpoint, EndpointHostname, Port, ProtocolOptions, Selection
     }
-    const val MAX_BYTES = 512 * 1024
+    const val MAX_BYTES = 64 * 1024
     const val SCHEMA_VERSION = 1
     private val settings = LoadSettings.builder().setAllowDuplicateKeys(false)
         .setAllowRecursiveKeys(false).setMaxAliasesForCollections(0)
@@ -42,11 +42,7 @@ object SafeProxyConfig {
     // Recognized subscription application settings remain bounded inert metadata. Only inline
     // proxies are imported; none of these settings, providers, paths or URLs enters the native DTO.
     private val inertApplicationKeys = setOf("external-controller", "find-process-mode", "geo-auto-update",
-        "geox-url", "keep-alive-idle", "keep-alive-interval", "ntp", "rule-providers", "sniffer", "tun",
-        "proxy-providers", "secret", "bind-address", "redir-port", "tproxy-port", "external-ui",
-        "routing-mark", "global-ua", "etag-support", "inbound-tfo", "inbound-mptcp",
-        "lan-allowed-ips", "lan-disallowed-ips", "authentication", "skip-auth-prefixes",
-        "experimental", "hosts", "listeners", "ss-config", "vmess-config")
+        "geox-url", "keep-alive-idle", "keep-alive-interval", "ntp", "rule-providers", "sniffer", "tun")
     private val rootKeys = setOf("proxies", "proxy-groups", "rules", "mode", "dns", "port", "socks-port", "mixed-port", "allow-lan", "log-level", "ipv6", "unified-delay", "tcp-concurrent", "global-client-fingerprint", "profile") + inertApplicationKeys
     private val baseKeys = setOf("name", "type", "server", "port")
     // Fixed public categories, ordered independently of input order. Values are never inspected.
@@ -73,6 +69,7 @@ object SafeProxyConfig {
     private val bbrProfiles = setOf("conservative", "standard", "aggressive")
     private val ciphers = setOf("aes-128-gcm", "aes-192-gcm", "aes-256-gcm", "chacha20-ietf-poly1305")
     private val fingerprints = setOf("chrome", "firefox", "safari", "ios", "edge")
+    private val supportedTypes = setOf("ss", "vless", "hysteria2", "tuic")
     private val uuidPattern = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
     /** Display-only metadata; names/indexes are never stable authorization or connection IDs.
@@ -114,14 +111,16 @@ object SafeProxyConfig {
      * name and the normalized engine DTO, so key order, whitespace and other nodes never change it.
      * Keys contain credential material in digested form only; never log, persist or display them. */
     internal fun selectionKeys(yaml: ByteArray): List<String> = classified(RejectionReason.InputSyntax) {
-        input(yaml).map { p -> try {
+        input(yaml).mapIndexed { index, p ->
+            val metadata = summary(index, p)
+            if (metadata.info || metadata.protocol !in supportedTypes) return@mapIndexed ""
             val digest = MessageDigest.getInstance("SHA-256")
             digest.update(string(p, "name", RejectionReason.NodeOptions).toByteArray(Charsets.UTF_8))
             digest.update(0)
             digest.update(canonical(node(p, allowHostname = true)).toByteArray(Charsets.UTF_8))
             val bytes = digest.digest()
             try { Base64.getEncoder().encodeToString(bytes) } finally { bytes.fill(0) }
-        } catch (_: Exception) { "" } }
+        }
     }
     private fun canonical(value: Any?): String = when (value) {
         is JSONObject -> value.keys().asSequence().sorted().joinToString(",", "{", "}") { JSONObject.quote(it) + ":" + canonical(value.get(it)) }
@@ -139,20 +138,27 @@ object SafeProxyConfig {
     fun project(yaml: ByteArray, selectedIndex: Int): ByteArray = try {
         val proxies = input(yaml)
         classified(RejectionReason.Selection) { require(selectedIndex in proxies.indices) }
+        // Unsupported protocol types are excluded and never projected;
+        // every supported sibling is still validated strictly.
+        proxies.forEachIndexed { index, proxy ->
+            val metadata = summary(index, proxy)
+            if (!metadata.info && metadata.protocol in supportedTypes) node(proxy, allowHostname = true)
+        }
         projection(node(proxies[selectedIndex]))
     } catch (failure: UnsafeProxyConfiguration) { throw failure }
       catch (_: Exception) { throw UnsafeProxyConfiguration() }
     private class Preparation(val proxies: List<Map<*, *>>, val summaries: List<NodeSummary>)
     private fun preparation(yaml: ByteArray): Preparation {
         val proxies = input(yaml)
-        // Unsupported nodes (other protocols/options) are excluded, never
-        // projected to the engine; one such node must not zero the list.
+        // Unsupported protocol types are excluded, never projected to the
+        // engine; supported nodes with invalid options still reject whole.
         val summaries = proxies.mapIndexedNotNull { index, proxy ->
-            try {
-                val metadata = summary(index, proxy)
-                node(proxy, allowHostname = true)
-                metadata
-            } catch (_: Exception) { null }
+            val metadata = summary(index, proxy)
+            when {
+                metadata.info -> metadata
+                metadata.protocol !in supportedTypes -> null
+                else -> { node(proxy, allowHostname = true); metadata }
+            }
         }
         require(summaries.any { !it.info })
         return Preparation(proxies, summaries)
@@ -182,7 +188,7 @@ object SafeProxyConfig {
         // Bound parser nesting before object construction; reject every alias, anchor and explicit tag.
         var depth = 0; var documents = 0; var events = 0
         for (event in Parse(settings).parseString(text)) {
-            require(++events <= 65536)
+            require(++events <= 8192)
             if (event is NodeEvent) require(!event.anchor.isPresent)
             if (event is ScalarEvent) {
                 require(!event.tag.isPresent)

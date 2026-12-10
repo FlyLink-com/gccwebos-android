@@ -92,14 +92,8 @@ class ProtocolContractTest {
         assertEquals(1, result.getInt("schemaVersion"))
         assertEquals("MATCH,GCC_SELECTED_PROXY", result.getJSONArray("rules").getString(0))
         for (secret in listOf("gstatic", "GLOBAL", "url-test", "store-selected", "mixed-port")) assertFalse(result.toString().contains(secret))
-        // Inert application settings are accepted only as metadata and must
-        // never reach the DTO; executable root actions still reject.
-        for (field in listOf("proxy-providers", "external-ui", "listeners")) {
-            val inert = project(yaml("ss-minimal") + "\n$field: {}\n")
-            assertEquals(setOf("schemaVersion", "proxies", "rules"), inert.keys().asSequence().toSet())
-            assertFalse(inert.toString().contains(field))
-        }
-        reject(yaml("ss-minimal") + "\nscript: {}\n")
+        // Known inert application settings are covered by exact DTO-equivalence tests.
+        for (field in listOf("proxy-providers", "external-ui", "listeners", "script")) reject(yaml("ss-minimal") + "\n$field: {}\n")
         reject(yaml("ss-minimal") + "\nprofile: {store-selected: true, path: /tmp/unsafe}\n")
         reject(yaml("ss-minimal") + "\nprofile: {store-selected: 1}\n")
     }

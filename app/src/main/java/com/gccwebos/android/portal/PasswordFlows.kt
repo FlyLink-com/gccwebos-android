@@ -87,13 +87,13 @@ internal object PasswordRequests {
     fun isUserNotFound(type: String) = "UserNotFound" in type
 }
 
-internal interface PasswordGateway {
+interface PasswordGateway {
     suspend fun forgot(email: String)
     suspend fun confirm(email: String, code: String, newPassword: String)
     suspend fun change(refreshToken: Secret, current: String, newPassword: String)
 }
 
-internal class HttpsPasswordGateway : PasswordGateway {
+class HttpsPasswordGateway : PasswordGateway {
     private val client = OkHttpClient.Builder().cookieJar(CookieJar.NO_COOKIES).cache(null)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)

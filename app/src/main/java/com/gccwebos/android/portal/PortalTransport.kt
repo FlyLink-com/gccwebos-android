@@ -1,5 +1,6 @@
 package com.gccwebos.android.portal
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.CookieJar
@@ -10,6 +11,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import java.util.concurrent.TimeUnit
 import java.io.IOException
 
+/** Diagnostics only: enum/status/count values, never URLs, tokens or account data. */
+internal fun diagLog(message: String) { try { Log.w("FlyLinkDiag", message) } catch (_: Throwable) { } }
 class WireResponse(val status: Int, val body: String) { override fun toString() = "WireResponse(status=$status)" }
 interface PortalTransport {
     suspend fun request(path: String, body: String? = null, session: Secret? = null): WireResponse
@@ -80,14 +83,17 @@ internal class HttpsPortalTransport(
         if (path == "/api/portal/resources/current/setup/ack") return WireResponse(204, "")
         if (path == "/api/portal/resources/current/setup") {
             val list = executeFormal("/api/read/v1/me/subscription/requests", null, session, null, limit)
+            diagLog( "setup list status=" + list.status + " " + FormalBackend.subscriptionListSummary(list.body))
             if (list.status != 200) return list
             FormalBackend.subscriptionDeliveryFromRequests(list.body)?.let {
+                diagLog( "setup delivery=stored")
                 return WireResponse(200, it)
             }
             val generateBody = FormalBackend.subscriptionGenerateBody(list.body)
-                ?: return unavailable()
+                ?: run { diagLog( "setup generateBody=null"); return unavailable() }
             val generated = executeFormal("/api/write/v1/me/subscription/generate",
                 generateBody, session, null, limit)
+            diagLog( "setup generate status=" + generated.status)
             if (generated.status != 200) return generated
             val delivery = FormalBackend.subscriptionDeliveryFromGenerate(generated.body)
                 ?: return unavailable()
@@ -178,8 +184,9 @@ internal class HttpsPortalTransport(
 
     private suspend fun executeFormal(path: String, body: String?, session: Secret, key: String?, limit: Int): WireResponse {
         val access = ensureAccess(session, force = false)
-            ?: return WireResponse(401, "{\"error\":{\"code\":\"unauthorized\"}}")
+            ?: run { diagLog( "ensureAccess=null path=" + path.substringBefore('?')); return WireResponse(401, "{\"error\":{\"code\":\"unauthorized\"}}") }
         val first = withContext(Dispatchers.IO) { executeBounded(client, formalRequest(path, body, access, key), limit) }
+        diagLog( "formal " + path.substringBefore('?') + " status=" + first.status)
         if (first.status != 401) return first
         val renewed = ensureAccess(session, force = true)
             ?: return first
@@ -216,6 +223,7 @@ class SubscriptionTransport(private val policy: OriginPolicy) : SubscriptionSour
 internal fun decodeSubscriptionResponse(status: Int, bytes: ByteArray, validUntil: String?,
     userinfo: List<String> = emptyList()): SubscriptionRead {
     var transferred = false
+    diagLog( "subscription download status=" + status + " bytes=" + bytes.size)
     try {
         if (status != 200) {
             val error = bytes.toString(Charsets.UTF_8).trim()

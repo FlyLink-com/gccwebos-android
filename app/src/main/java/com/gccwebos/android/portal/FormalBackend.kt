@@ -275,6 +275,20 @@ internal object FormalBackend {
 
     private val planIds = setOf("trial", "monthly", "monthly_basic", "monthly_plus", "yearly")
 
+    /** Non-sensitive shape summary for diagnostics: counts and statuses only. */
+    fun subscriptionListSummary(body: String): String {
+        val items = try { JSONObject(body).optJSONArray("items") } catch (_: Exception) { null }
+            ?: return "items=unparsable"
+        var withUrl = 0; val statuses = mutableMapOf<String, Int>(); val plans = mutableMapOf<String, Int>()
+        for (index in 0 until items.length()) {
+            val item = items.optJSONObject(index) ?: continue
+            if (item.optString("subscriptionUrl").isNotBlank()) withUrl++
+            val st = item.optString("status").ifBlank { "?" }; statuses[st] = (statuses[st] ?: 0) + 1
+            val pl = item.optString("plan").ifBlank { "?" }; plans[pl] = (plans[pl] ?: 0) + 1
+        }
+        return "items=" + items.length() + " withUrl=" + withUrl + " statuses=" + statuses + " plans=" + plans
+    }
+
     /** Delivery body from a subscription/requests list, if a current URL exists. */
     fun subscriptionDeliveryFromRequests(body: String): String? {
         val items = try { JSONObject(body).optJSONArray("items") } catch (_: Exception) { null }

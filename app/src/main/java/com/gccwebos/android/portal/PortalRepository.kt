@@ -405,7 +405,7 @@ class PortalRepository(private val transport: PortalTransport, private val store
         guarded {
             require(ReferralJson.validRequest(path, body))
             val epoch = generation.get(); val active = activeSession()
-            require(Regex("[a-z][a-z0-9_]{2,95}").matches(active.token.value))
+            require(active.token.value.isNotBlank() && active.token.value.length <= 8192 && active.token.value.none { it.isISOControl() })
             if (expectedSession != null && expectedSession != sessionBinding(active.token)) throw CancellationException("Referral session changed")
             val response = transport.referral(path, body, active.token)
             currentCoroutineContext().ensureActive(); checkGeneration(epoch); activeSession()

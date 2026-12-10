@@ -493,7 +493,8 @@ class PortalRepository(private val transport: PortalTransport, private val store
         // cached profile has no nodes, re-reveal the current stored URL;
         // the formal setup reveal is repeatable. A non-200 reveal keeps the
         // cached candidate so an offline import can still be attempted.
-        if (staged.candidate.url == null || refreshDelivery) {
+        if (staged.candidate.url == null ||
+            refreshDelivery && staged.phase == LegacyRecoveryPhase.ACKNOWLEDGED) {
             val reveal = transport.request("/api/portal/resources/current/setup",
                 JSONObject().put("idempotencyKey", staged.candidate.operationKey).toString(), active.token)
             if (reveal.status == 200) {

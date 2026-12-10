@@ -159,17 +159,16 @@ class NodeSelectionControllerTest {
         }
     }
 
-    @Test fun mixedUnsupportedArtifactNeverAllowsPartialSelectionOrReplacesValidProfile() = runTest {
+    @Test fun mixedUnsupportedArtifactExcludesOnlyTheUnsupportedNode() = runTest {
         val f = Fixture(this)
         f.controller.refresh(); runCurrent(); f.selectSecond()
-        val old = f.selected()!!
         f.bytes = yaml().toString(Charsets.UTF_8).replaceFirst("type: ss", "type: vmess").toByteArray()
         f.controller.refresh(); runCurrent()
-        assertEquals(LocalSubscriptionStatus.UNSUPPORTED, f.controller.snapshot.status)
-        assertTrue(f.controller.snapshot.choices.isEmpty()); assertNull(f.selected())
-        assertEquals(1, f.profiles.saves)
-        assertTrue(f.manager.snapshot().nodes.any { it.supported })
-        f.controller.select(old); assertNull(f.selected())
+        assertEquals(LocalSubscriptionStatus.READY, f.controller.snapshot.status)
+        assertEquals(1, f.controller.snapshot.choices.size)
+        assertEquals("ss", f.controller.snapshot.choices.single().protocol)
+        assertEquals(1, f.manager.snapshot().nodes.size)
+        assertTrue(f.manager.snapshot().nodes.single().supported)
     }
 
     @Test fun expiryAndInvalidLinkDestroySelectionWithoutDeletingLocalProfile() = runTest {

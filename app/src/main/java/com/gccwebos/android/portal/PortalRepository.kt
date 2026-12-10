@@ -319,7 +319,11 @@ class PortalRepository(private val transport: PortalTransport, private val store
                     catch (failure: UnsafeProxyConfiguration) {
                         return@guarded ImportSnapshot(resource, ImportStatus.UNSUPPORTED_CONFIGURATION, rejection = failure.reason)
                     }
-                val projected = try { SafeProxyConfig.project(raw, selected.index) }
+                // Offline preview projects the first supported node, never an
+                // excluded unsupported type or provider notice at index 0.
+                val previewIndex = if (selection != null) selected.index
+                    else nodes.firstOrNull { !it.info && it.supported }?.index ?: -1
+                val projected = try { SafeProxyConfig.project(raw, previewIndex) }
                     catch (failure: UnsafeProxyConfiguration) {
                         if (allowHostnamePreparation && onPrepared == null &&
                             failure.reason == SafeProxyConfig.RejectionReason.EndpointHostname) null

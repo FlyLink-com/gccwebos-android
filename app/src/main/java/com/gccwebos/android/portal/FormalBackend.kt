@@ -352,9 +352,18 @@ internal object FormalBackend {
         return deliveryBody(request.optString("id").ifBlank { "formal" }, url)
     }
 
-    private fun deliveryBody(handoffRef: String, url: String): String =
-        JSONObject().put("delivery", JSONObject()
-            .put("handoffRef", handoffRef)
+    private fun deliveryBody(handoffRef: String, url: String): String {
+        // The legacy recovery journal only accepts handoff refs of the
+        // form legacy_setup_<sha256>; the formal request id is not one,
+        // and saving the journal then fails as STORAGE before any
+        // download. Derive a stable compliant ref from the request id;
+        // the formal ack is a local no-op and never sends it upstream.
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(handoffRef.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return JSONObject().put("delivery", JSONObject()
+            .put("handoffRef", "legacy_setup_$digest")
             .put("kind", "subscription_url")
             .put("subscriptionUrl", url)).toString()
+    }
 }

@@ -158,8 +158,9 @@ internal class HttpsPortalTransport(
         if (accountId.isBlank() || account.optString("status") != "active")
             return WireResponse(401, "{\"error\":{\"code\":\"unauthorized\"}}")
         val issued = now()
-        // Refresh-token validity on the production client is one day.
-        val expires = issued.plusSeconds(24 * 60 * 60)
+        // Refresh-token validity on the production client is 30 days;
+        // share the persisted-session cap so login survives process death.
+        val expires = issued.plusSeconds(SavedSession.REFRESH_TOKEN_VALIDITY_SECONDS)
         return WireResponse(200, org.json.JSONObject().put("session", org.json.JSONObject()
             .put("sessionRef", refresh.value).put("accountId", accountId)
             .put("issuedAt", issued.toString()).put("expiresAt", expires.toString())).toString())

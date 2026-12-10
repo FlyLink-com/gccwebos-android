@@ -65,7 +65,7 @@ class CachedSubscriptionRestoreTest {
         assertEquals(0, profiles.saves + profiles.clears)
     }
 
-    @Test fun mixedUnsupportedCacheNeverCreatesASelectableSupportedSubset() = runTest {
+    @Test fun mixedUnsupportedCacheExcludesOnlyTheUnsupportedNode() = runTest {
         val raw = (ss.toString(Charsets.UTF_8) + """  - name: Synthetic unsupported node
     type: vmess
     server: 192.0.2.20
@@ -73,11 +73,10 @@ class CachedSubscriptionRestoreTest {
 """).toByteArray()
         val (manager, _) = manager(raw)
         val restored = manager.restore()
-        assertEquals(LocalSubscriptionStatus.UNSUPPORTED, restored.status)
-        assertEquals(2, restored.nodes.size)
+        assertEquals(LocalSubscriptionStatus.READY, restored.status)
+        assertEquals(1, restored.nodes.size)
         assertTrue(restored.nodes[0].supported)
-        assertFalse(restored.nodes[1].supported)
-        assertTrue(manager.nodeSelectionSnapshot().choices.isEmpty())
+        assertEquals(1, manager.nodeSelectionSnapshot().choices.size)
     }
 
     @Test fun hostnameCacheRestoresOnlyUnderTheApprovedPreparationFlag() = runTest {

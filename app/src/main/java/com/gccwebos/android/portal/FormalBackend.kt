@@ -132,6 +132,9 @@ internal object FormalBackend {
         }
     }
 
+    fun adaptWriteBody(legacyPath: String, body: String): String =
+        if (legacyPath == "/api/portal/referral/link") adaptReadBody("/api/portal/referral/profile", body) else body
+
     private fun adaptWallet(record: JSONObject): String {
         val balances = JSONObject().put("paidCoins", 0L).put("bonusCoins", 0L).put("rewardCoins", 0L)
         var spendable = 0L; var held = 0L
@@ -208,7 +211,11 @@ internal object FormalBackend {
     }
 
     private fun adaptReferralProfile(record: JSONObject): String {
-        val profile = record.optJSONObject("profile") ?: JSONObject()
+        // Worker/BFF variants: wrapped {profile:{...}} or flat fields.
+        val profile = record.optJSONObject("profile") ?: JSONObject().also { flat ->
+            for (field in listOf("eligible", "linkPath", "policy", "attributionDays"))
+                if (record.has(field)) flat.put(field, record.get(field))
+        }
         // Preserve the Worker's policy/attribution projection; only a
         // genuinely absent field is the contract's explicit "unavailable".
         if (!profile.has("policy")) profile.put("policy", JSONObject.NULL)

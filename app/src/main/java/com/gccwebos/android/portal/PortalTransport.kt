@@ -103,7 +103,9 @@ internal class HttpsPortalTransport(
                 else response
         }
         val mapped = FormalBackend.mapWrite(path, body, key) ?: return unavailable()
-        return executeFormal(mapped.path, mapped.body, session, mapped.idempotencyKey, limit)
+        val response = executeFormal(mapped.path, mapped.body, session, mapped.idempotencyKey, limit)
+        return if (response.status == 200) WireResponse(200, FormalBackend.adaptWriteBody(path, response.body))
+            else response
     }
 
     private fun unavailable() = WireResponse(503, "{\"error\":{\"code\":\"business_unavailable\"}}")

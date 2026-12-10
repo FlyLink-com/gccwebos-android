@@ -48,8 +48,14 @@ class ProtocolContractTest {
         for ((i, type) in listOf("ss", "vless", "hysteria2", "tuic").withIndex()) {
             assertEquals(type, project(input, i).getJSONArray("proxies").getJSONObject(0).getString("type"))
         }
-        reject(input.replace("type: tuic", "type: vmess"), 0)
-        reject(input.replace("type: ss", "type: vmess"), 3)
+        // Unsupported nodes are excluded from the list/engine, but selecting
+        // one explicitly still rejects; supported siblings remain usable.
+        assertEquals("ss", project(input.replace("type: tuic", "type: vmess"), 0)
+            .getJSONArray("proxies").getJSONObject(0).getString("type"))
+        reject(input.replace("type: tuic", "type: vmess"), 3)
+        assertEquals("tuic", project(input.replace("type: ss", "type: vmess"), 3)
+            .getJSONArray("proxies").getJSONObject(0).getString("type"))
+        reject(input.replace("type: ss", "type: vmess"), 0)
     }
     @Test fun tuicDefaultRendererOptionsNormalizeToUnchangedDto() {
         val keys = listOf("disable-sni", "reduce-rtt", "heartbeat-interval", "max-udp-relay-packet-size", "fast-open", "max-open-streams")
@@ -86,8 +92,14 @@ class ProtocolContractTest {
         assertEquals(1, result.getInt("schemaVersion"))
         assertEquals("MATCH,GCC_SELECTED_PROXY", result.getJSONArray("rules").getString(0))
         for (secret in listOf("gstatic", "GLOBAL", "url-test", "store-selected", "mixed-port")) assertFalse(result.toString().contains(secret))
-        // Known inert application settings are covered by exact DTO-equivalence tests.
-        for (field in listOf("proxy-providers", "external-ui", "listeners", "script")) reject(yaml("ss-minimal") + "\n$field: {}\n")
+        // Inert application settings are accepted only as metadata and must
+        // never reach the DTO; executable root actions still reject.
+        for (field in listOf("proxy-providers", "external-ui", "listeners")) {
+            val inert = project(yaml("ss-minimal") + "\n$field: {}\n")
+            assertEquals(setOf("schemaVersion", "proxies", "rules"), inert.keys().asSequence().toSet())
+            assertFalse(inert.toString().contains(field))
+        }
+        reject(yaml("ss-minimal") + "\nscript: {}\n")
         reject(yaml("ss-minimal") + "\nprofile: {store-selected: true, path: /tmp/unsafe}\n")
         reject(yaml("ss-minimal") + "\nprofile: {store-selected: 1}\n")
     }
@@ -128,7 +140,9 @@ class ProtocolContractTest {
             reject(source.replace("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE", key))
         }
         for (short in listOf("a", "0g", "1".repeat(18))) reject(source.replace("0123456789abcdef", short))
-        reject(source.replace("    client-fingerprint: \"chrome\"\n", ""))
+        // Missing fingerprint defaults to chrome; an explicit unknown value rejects.
+        assertEquals("chrome", project(source.replace("    client-fingerprint: \"chrome\"\n", ""))
+            .getJSONArray("proxies").getJSONObject(0).getString("client-fingerprint"))
         reject(source.replace("      public-key: \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE\"\n", ""))
         reject(source.replace("      short-id: \"0123456789abcdef\"\n", ""))
         reject(source.replace("client-fingerprint: \"chrome\"", "client-fingerprint: \"random\""))

@@ -509,7 +509,6 @@ class PortalRepository(private val transport: PortalTransport, private val store
                 }
             } else if (staged.candidate.url == null) {
                 expectCurrent(reveal, setOf(200), epoch)
-            } else {
             }
         }
         if (staged.candidate.pendingAck) {

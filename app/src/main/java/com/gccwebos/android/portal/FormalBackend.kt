@@ -275,6 +275,34 @@ internal object FormalBackend {
 
     private val planIds = setOf("trial", "monthly", "monthly_basic", "monthly_plus", "yearly")
 
+    /**
+     * Request rows that can still carry a live link, newest entitlement
+     * first. The list endpoint returns every historical row oldest-first
+     * with its stored URL, so taking the first URL resurrects an expired
+     * or superseded link. Rows without status/date fields stay eligible
+     * (older projections); explicitly ineligible rows are excluded.
+     */
+    private fun eligibleRequests(body: String): List<JSONObject> {
+        val items = try { JSONObject(body).optJSONArray("items") } catch (_: Exception) { null }
+            ?: return emptyList()
+        val now = Instant.now()
+        val rows = mutableListOf<JSONObject>()
+        for (index in 0 until items.length()) {
+            val item = items.optJSONObject(index) ?: continue
+            val status = item.optString("status")
+            if (status.isNotBlank() && status !in setOf("delivered", "issued")) continue
+            val from = parseInstant(item.optString("validFrom"))
+            if (from != null && from > now) continue
+            val until = parseInstant(item.optString("validUntil"))
+                ?: parseInstant(item.optString("expiresAt"))
+            if (until != null && until <= now) continue
+            rows += item
+        }
+        return rows.sortedWith(compareByDescending<JSONObject> {
+            parseInstant(it.optString("validUntil")) ?: parseInstant(it.optString("expiresAt")) ?: Instant.MIN
+        }.thenByDescending { it.optString("updatedAt") })
+    }
+
     /** Delivery body from a subscription/requests list, if a current URL exists. */
     fun subscriptionDeliveryFromRequests(body: String): String? {
         for (item in eligibleRequests(body)) {

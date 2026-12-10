@@ -10,7 +10,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import java.util.concurrent.TimeUnit
 import java.io.IOException
 
-/** Diagnostics only: enum/status/count values, never URLs, tokens or account data. */
 class WireResponse(val status: Int, val body: String) { override fun toString() = "WireResponse(status=$status)" }
 interface PortalTransport {
     suspend fun request(path: String, body: String? = null, session: Secret? = null): WireResponse

@@ -478,7 +478,7 @@ private fun ColumnScope.OtherSourceRows(others: List<IndexedValue<ConfigurationI
                         onLongClick = {
                             val choose = { onChooseNode(item.handle, NodeTarget(position, node.name, node.protocol)) }
                             if (selectionNeedsUnknownWarning(item.kind, alreadySelected = false)) pendingUnknown = choose else choose()
-                        })
+                        }))
         }
     }
 }

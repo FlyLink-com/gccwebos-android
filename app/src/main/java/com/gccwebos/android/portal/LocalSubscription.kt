@@ -1693,6 +1693,13 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
                     LocalSubscriptionStatus.STORAGE_ERROR -> PreparationFailure.STORAGE
                     else -> PreparationFailure.NETWORK
                 })
+                PrepTrace.markLazy {
+                    when (val settled = result) {
+                        is ConfigPreparation.Unavailable -> "prepare-result unavailable reason=${settled.reason.name} status=${snapshot.status.name}"
+                        is ConfigPreparation.SelectionRequired -> "prepare-result selection-required status=${snapshot.status.name}"
+                        else -> "prepare-result refreshed status=${snapshot.status.name}"
+                    }
+                }
             }
             // Network waits hold neither the subscription monitor nor its operation mutex.
             // A refresh, unlink, changed selection or cancellation can revoke this epoch immediately.
@@ -1790,6 +1797,8 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
             } finally { result.bytes.fill(0) }
         } catch (cancel: CancellationException) { throw cancel }
         catch (failure: Exception) {
+            // Enum/class only: tells a download failure from a storage/projection rejection in release logs.
+            PrepTrace.markLazy { ReadSummary.failureLine("refresh-fail", failure) }
             return synchronized(lock) {
                 if (revision != epoch) throw CancellationException("Subscription operation cancelled")
                 val kind = when {

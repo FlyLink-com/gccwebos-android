@@ -53,6 +53,8 @@ internal data class ConnectionControlState(
     val revision: Long = 0,
     /** Display-only: the node the running session was prepared for. Published only with Connected. */
     val activeNode: com.gccwebos.android.core.PreparedNodeLabel? = null,
+    /** Failure subclass enum name only (e.g. NETWORK, STALE); shown with the banner, never free text. */
+    val failureDetail: String? = null,
 )
 
 internal data class ConnectionOverviewPresentation(
@@ -107,7 +109,7 @@ internal fun connectionOverviewPresentation(
         control.phase == ConnectionPhase.Failed -> when (control.failure) {
             ConnectionFailure.NetworkUnavailable -> "无网络"
             ConnectionFailure.ResourceUnavailable -> "订阅资源不可用"
-            ConnectionFailure.ReadFailed -> "读取失败"
+            ConnectionFailure.ReadFailed -> control.failureDetail?.let { "读取失败（$it）" } ?: "读取失败"
             ConnectionFailure.Other, null -> "连接异常"
         }
         status == LocalSubscriptionStatus.MISSING -> "未配置"

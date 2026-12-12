@@ -3,8 +3,8 @@ package com.gccwebos.android.portal
 import okhttp3.MediaType
 
 /**
- * Debug-only, non-secret description of one subscription response, logged on GCCPrep through [PrepTrace]
- * (release builds install no sink, so nothing is built or logged):
+ * Non-secret description of one subscription response, logged through [PrepTrace]. The summary line
+ * itself is debug-only ([PrepTrace.releaseVisible] excludes it); failure lines carry enum names only:
  * `read-summary import/primary http=200 type=text/plain bytes=1234 gzip=no first=yaml-like`.
  * It carries only the status code, the media type and subtype (never parameters), the decoded byte count,
  * whether the server used gzip, and a coarse class of the first non-blank bytes. It never receives or prints
@@ -57,10 +57,14 @@ internal object ReadSummary {
             "gzip=${if (gzip) "yes" else "no"} first=${firstByteClass(bytes)}"
 
     /** The parser's rejection as enum/class names only; the exception message is never used (it could carry content). */
-    fun rejection(failure: Throwable): String = when (failure) {
-        is com.gccwebos.android.vpn.UnsafeProxyConfiguration -> "import-reject class=UnsafeProxyConfiguration reason=${failure.reason.name}"
-        is PortalFailure -> "import-reject class=PortalFailure reason=${failure.reason.name}"
-        else -> "import-reject class=${failure.javaClass.simpleName.take(60)}"
+    fun rejection(failure: Throwable): String = failureLine("import-reject", failure)
+
+    /** One failure as enum/class names only under a fixed [prefix]; the message is never used. */
+    fun failureLine(prefix: String, failure: Throwable): String = when (failure) {
+        is com.gccwebos.android.vpn.UnsafeProxyConfiguration -> "$prefix class=UnsafeProxyConfiguration reason=${failure.reason.name}"
+        is com.gccwebos.android.core.PreparationRejected -> "$prefix class=PreparationRejected reason=${failure.reason.name}"
+        is PortalFailure -> "$prefix class=PortalFailure reason=${failure.reason.name}"
+        else -> "$prefix class=${failure.javaClass.simpleName.take(60)}"
     }
 
     private fun isBlank(b: Byte) = b == ' '.code.toByte() || b == '\n'.code.toByte() || b == '\r'.code.toByte() || b == '\t'.code.toByte()

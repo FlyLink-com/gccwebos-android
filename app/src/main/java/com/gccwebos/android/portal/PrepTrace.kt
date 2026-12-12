@@ -1,15 +1,20 @@
 package com.gccwebos.android.portal
 
 /**
- * Debug-only timing marks for the connection-preparation and configuration-import paths. Release
- * builds never install a sink, so nothing is recorded or logged. Marks carry only a fixed phase
- * name and, for spans, a millisecond duration; never a URL, hostname, address or configuration byte.
+ * Timing/failure marks for the connection-preparation and configuration-import paths. Marks carry
+ * only a fixed phase name, an enum/class name and, for spans, a millisecond duration; never a URL,
+ * hostname, address, credential or configuration byte.
+ *
+ * Debug builds log every mark on GCCPrep. Release builds log only [releaseVisible] marks on
+ * GCCDiag: the connect-path phases and failure subclasses a support log needs to tell a download
+ * failure from a projection, lease, DNS or staleness rejection. Response summaries (byte counts,
+ * media types) and lock-wait thread names stay debug-only.
  */
 internal object PrepTrace {
     @Volatile var sink: ((String) -> Unit)? = null
     fun mark(phase: String) { sink?.invoke(phase) }
 
-    /** Builds the text only when a sink is installed, so release builds never format it. */
+    /** Builds the text only when a sink is installed, so sinkless builds never format it. */
     inline fun markLazy(text: () -> String) { sink?.invoke(text()) }
 
     /** Runs [block]; with a sink installed it also records "<phase>-begin" and "<phase>-end +N ms". */
@@ -34,4 +39,12 @@ internal object PrepTrace {
             block()
         }
     }
+
+    private val releasePrefixes = listOf(
+        "prepare-", "refresh-", "address-", "read-result", "read-hedge-start",
+        "import-reject", "gateway-fail")
+
+    /** True when [line] may be logged by a release build: fixed phase/enum text only. */
+    fun releaseVisible(line: String): Boolean =
+        releasePrefixes.any { line.startsWith(it) } && !line.contains("lock-wait")
 }

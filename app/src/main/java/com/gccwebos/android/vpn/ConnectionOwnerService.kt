@@ -97,7 +97,10 @@ internal class ConnectionOwnerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        if (BuildConfig.DEBUG) PrepTrace.sink = { Log.i("GCCPrep", it) }
+        // Debug logs every mark; release logs only the enum/phase connect-path marks (GCCDiag),
+        // so a formal-package failure names its subclass without any URL/credential/endpoint.
+        PrepTrace.sink = if (BuildConfig.DEBUG) ({ Log.i("GCCPrep", it) })
+            else ({ line -> if (PrepTrace.releaseVisible(line)) Log.i("GCCDiag", line) })
         repository = connectionRepository(applicationContext)
         permission = ActivityVpnPermission(applicationContext)
         val directory = File(noBackupFilesDir, "connection-preparation")
@@ -157,8 +160,11 @@ internal class ConnectionOwnerService : Service() {
                     synchronized(publication) {
                         if (destroyed || scope.coroutineContext[Job]?.isActive != true ||
                             handoff.state.value != available || coordinator.state.value != state) return@collect
-                        if (BuildConfig.DEBUG) Log.i("GCCConnectionEngine", "phase=owner-" + when (state) {
-                            is ConnectionState.Failed -> "failed-${state.reason}"
+                        // Enum-only owner phase, visible in release too: the failure subclass
+                        // (preparation) is what distinguishes CONFIG sub-stages on a formal package.
+                        Log.i("GCCDiag", "phase=owner-" + when (state) {
+                            is ConnectionState.Failed -> "failed-${state.reason}" +
+                                (state.preparation?.let { " preparation=$it" } ?: "")
                             is ConnectionState.Working -> "working-${state.step}"
                             else -> state.javaClass.simpleName
                         })
@@ -249,5 +255,7 @@ internal fun connectionControls(state: ConnectionState, revision: Long,
             Failure.SELECTION_REQUIRED, Failure.NO_LINE -> ConnectionFailure.ResourceUnavailable
             Failure.TRAFFIC_FAILED -> ConnectionFailure.NetworkUnavailable
             else -> ConnectionFailure.Other
-        }, canConnect = state.reason != Failure.CLEANUP_FAILED, revision = revision)
+        }, canConnect = state.reason != Failure.CLEANUP_FAILED, revision = revision,
+        // Enum name only (e.g. NETWORK/STALE): the banner subclass, never endpoint/credential text.
+        failureDetail = state.preparation?.name)
 }

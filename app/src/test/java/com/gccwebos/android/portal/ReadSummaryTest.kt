@@ -54,6 +54,31 @@ class ReadSummaryTest {
         assertFalse(other.contains("SECRET"))
     }
 
+    @Test fun failureLinesNameOnlyTheEnumSubclass() {
+        assertEquals("refresh-fail class=PortalFailure reason=NETWORK",
+            ReadSummary.failureLine("refresh-fail", PortalFailure(PortalFailure.Reason.NETWORK)))
+        assertEquals("gateway-fail class=PreparationRejected reason=STALE",
+            ReadSummary.failureLine("gateway-fail",
+                com.gccwebos.android.core.PreparationRejected(com.gccwebos.android.core.PreparationFailure.STALE)))
+        assertFalse(ReadSummary.failureLine("refresh-fail", IllegalStateException("token=SECRET")).contains("SECRET"))
+    }
+
+    @Test fun releaseVisibleKeepsOnlyConnectPathEnumMarks() {
+        listOf("prepare-begin", "prepare-result unavailable reason=NETWORK status=RETRY_REQUIRED",
+            "refresh-download-begin", "refresh-fail class=PortalFailure reason=NETWORK",
+            "address-lease-held", "address-fail reason=STALE",
+            "read-result connect winner=primary total=12ms", "read-hedge-start connect after=5ms reason=slow",
+            "import-reject class=UnsafeProxyConfiguration reason=Protocol",
+            "gateway-fail class=PreparationRejected reason=NETWORK").forEach {
+            assertTrue(it, PrepTrace.releaseVisible(it))
+        }
+        listOf("read-summary connect/primary http=200 type=text/plain bytes=99 gzip=no first=yaml-like",
+            "registry-current-lock-wait +20 ms thread=main", "library-snapshot-begin",
+            "probe-artifact-end +3 ms", "latency-batch-begin", "import-read-begin").forEach {
+            assertFalse(it, PrepTrace.releaseVisible(it))
+        }
+    }
+
     @Test fun nothingIsBuiltWhenNoDebugSinkIsInstalled() {
         PrepTrace.sink = null
         var built = false

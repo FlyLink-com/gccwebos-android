@@ -191,6 +191,15 @@ class ConnectionOverviewTest {
         }
     }
 
+    @Test fun readFailureBannerNamesThePreparationSubclassWhenPresent() {
+        val detailed = connectionOverviewPresentation(ready, now,
+            ConnectionControlState(ConnectionPhase.Failed, ConnectionFailure.ReadFailed, failureDetail = "NETWORK"))
+        assertEquals("读取失败（NETWORK）", detailed.title)
+        val plain = connectionOverviewPresentation(ready, now,
+            ConnectionControlState(ConnectionPhase.Failed, ConnectionFailure.ReadFailed))
+        assertEquals("读取失败", plain.title)
+    }
+
     @Test fun anExplicitLocalFaultOverridesGreenButNeverBlocksAControllerAuthorizedDisconnect() {
         val result = connectionOverviewPresentation(ready.copy(status = LocalSubscriptionStatus.EXPIRED), now,
             ConnectionControlState(ConnectionPhase.Connected, canDisconnect = true))

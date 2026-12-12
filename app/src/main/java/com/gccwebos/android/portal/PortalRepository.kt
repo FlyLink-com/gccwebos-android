@@ -337,7 +337,15 @@ class PortalRepository(private val transport: PortalTransport, private val store
                         ?: nodes.firstOrNull { !it.info })?.index ?: -1
                 val projected = try { SafeProxyConfig.project(raw, previewIndex) }
                     catch (failure: UnsafeProxyConfiguration) {
-                        if (allowHostnamePreparation && onPrepared == null &&
+                        // The projection only builds the connection preview. A hostname
+                        // endpoint is a connection-time concern (resolution is separately
+                        // authorized when a connection is prepared); it must not abort the
+                        // profile commit below or leave the legacy recovery journal stuck
+                        // forever, which would brick node selection for the whole
+                        // subscription. With projected == null no connection config is
+                        // produced from a hostname profile in this build, so the
+                        // connection-time gate is unchanged.
+                        if (onPrepared == null &&
                             failure.reason == SafeProxyConfig.RejectionReason.EndpointHostname) null
                         else return@guarded ImportSnapshot(resource, ImportStatus.UNSUPPORTED_CONFIGURATION, nodes, failure.reason)
                     }

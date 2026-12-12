@@ -1232,10 +1232,22 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
             val preview = inspected.firstOrNull { !it.info && it.supported }
                 ?: inspected.firstOrNull { !it.info }
                 ?: throw UnsafeProxyConfiguration(SafeProxyConfig.RejectionReason.Protocol)
-            SafeProxyConfig.project(raw, preview.index).fill(0)
-            // Unsupported protocol types are excluded from the node list;
-            // provider notices stay display-only.
-            inspected.filter { it.info || it.supported }
+            try {
+                SafeProxyConfig.project(raw, preview.index).fill(0)
+                // Unsupported protocol types are excluded from the node list;
+                // provider notices stay display-only.
+                inspected.filter { it.info || it.supported }
+            } catch (failure: UnsafeProxyConfiguration) {
+                if (failure.reason != SafeProxyConfig.RejectionReason.EndpointHostname) throw failure
+                // A hostname endpoint is a connection-time concern: its resolution is
+                // separately authorized when a connection is prepared, never at
+                // listing/selection/storage time. The strict projection above must not
+                // poison the snapshot (and, through it, the recovery journal) for the
+                // whole subscription when only the endpoint form is a hostname: fall
+                // back to the preparation-validated list, whose hostnames stay
+                // unresolved originals. No connection config is produced from them here.
+                SafeProxyConfig.validateForPreparation(raw)
+            }
         }
         return LocalSubscriptionSnapshot(if (until != null && until <= now()) LocalSubscriptionStatus.EXPIRED else LocalSubscriptionStatus.READY,
             true, true, nodes, until, usage = usage)

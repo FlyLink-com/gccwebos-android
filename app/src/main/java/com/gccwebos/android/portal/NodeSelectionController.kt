@@ -1,5 +1,6 @@
 package com.gccwebos.android.portal
 
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -90,6 +91,13 @@ internal class NodeSelectionController(private val manager: LocalSubscriptionMan
         if (accountGeneration != authGeneration()) { invalidate(); return false }
         val accepted = manager.selectNode(selection)
         snapshot = manager.nodeSelectionSnapshot()
+        // Permanent trace: the READY-path tap goes through select() directly, so
+        // without this line a successful tap leaves no logcat trace at all.
+        // Guarded: unit tests run on the JVM where android.util.Log is a stub that
+        // throws; the trace must never break them.
+        try {
+            Log.i("GCCDiag", "select accepted=$accepted status=${snapshot.status} selected=${snapshot.selected != null}")
+        } catch (_: RuntimeException) { }
         message = if (accepted) null else "节点已失效，请刷新后重新选择。"
         return accepted
     }

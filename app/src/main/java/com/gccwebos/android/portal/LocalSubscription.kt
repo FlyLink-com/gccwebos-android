@@ -953,12 +953,12 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
     /** One cache read per batch; no refresh, selection, epoch change or connection admission. */
     internal fun captureNodeProbeTargets(): List<NodeProbeTarget> = synchronized(lock) {
         withNodeProbeArtifact { raw, choices ->
-            val endpoints = SafeProxyConfig.probeEndpoints(raw)
-            if (endpoints.size != choices.size || endpoints.indices.any { endpoints[it].protocol != choices[it].protocol })
-                return@withNodeProbeArtifact emptyList()
-            choices.mapIndexedNotNull { index, choice ->
+            val endpoints = SafeProxyConfig.probeEndpoints(raw).associateBy { it.index }
+            choices.mapIndexedNotNull { position, choice ->
                 if (choice.info) return@mapIndexedNotNull null // Provider notices are never measured or auto-picked.
-                val endpoint = endpoints[index]
+                val originalIndex = authority.choiceBase.getOrNull(position)?.index ?: return@mapIndexedNotNull null
+                val endpoint = endpoints[originalIndex] ?: return@mapIndexedNotNull null
+                if (endpoint.protocol != choice.protocol) return@mapIndexedNotNull null
                 NodeProbeTarget(choice.selection, endpoint.endpoint, endpoint.protocol, endpoint.port, probeTransport(endpoint))
             }
         } ?: emptyList()
@@ -979,15 +979,14 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
                         try {
                             val parse = libraryParse(raw)
                             if (parse.unsupported || parse.nodes.size > MaxLibraryProbeNodesPerSource) return
-                            val endpoints = SafeProxyConfig.probeEndpoints(raw)
-                            if (endpoints.size != parse.nodes.size) return
+                            val endpoints = SafeProxyConfig.probeEndpoints(raw).associateBy { it.index }
                             val key = contentKey(raw)
                             val deleted = hiddenPositions(parse.nodes, parse.keys, hidden)
-                            parse.nodes.forEachIndexed { index, node ->
-                                if (node.info || index in deleted) return@forEachIndexed
-                                val endpoint = endpoints[index]
+                            parse.nodes.forEachIndexed { position, node ->
+                                if (node.info || position in deleted) return@forEachIndexed
+                                val endpoint = endpoints[node.index] ?: return@forEachIndexed
                                 if (endpoint.protocol != node.protocol) return@forEachIndexed
-                                out += LibraryProbeTarget(sourceId, index, key, endpoint.endpoint, endpoint.protocol,
+                                out += LibraryProbeTarget(sourceId, position, key, endpoint.endpoint, endpoint.protocol,
                                     endpoint.port, probeTransport(endpoint))
                             }
                         } catch (cancel: CancellationException) { throw cancel }
@@ -1031,9 +1030,11 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
     internal fun isCurrentNodeProbeTarget(target: NodeProbeTarget): Boolean = synchronized(lock) {
         if (authority.choices.none { it.selection === target.selection && !it.info }) return@synchronized false
         withNodeProbeArtifact { raw, choices ->
-            val index = choices.indexOfFirst { it.selection === target.selection }
-            if (index < 0 || choices[index].protocol != target.protocol) return@withNodeProbeArtifact false
-            val endpoint = SafeProxyConfig.probeEndpoints(raw).getOrNull(index) ?: return@withNodeProbeArtifact false
+            val position = choices.indexOfFirst { it.selection === target.selection }
+            if (position < 0 || choices[position].protocol != target.protocol) return@withNodeProbeArtifact false
+            val originalIndex = authority.choiceBase.getOrNull(position)?.index ?: return@withNodeProbeArtifact false
+            val endpoint = SafeProxyConfig.probeEndpoints(raw).firstOrNull { it.index == originalIndex }
+                ?: return@withNodeProbeArtifact false
             endpoint.endpoint == target.endpoint && endpoint.port == target.port && endpoint.protocol == target.protocol &&
                 probeTransport(endpoint) == target.transport
         } == true
@@ -1228,8 +1229,25 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
     private fun describe(raw: ByteArray, until: Instant?, usage: SubscriptionUsage? = null): LocalSubscriptionSnapshot {
         val nodes = if (allowHostnamePreparation) SafeProxyConfig.validateForPreparation(raw) else {
             val inspected = SafeProxyConfig.inspect(raw)
-            SafeProxyConfig.project(raw, 0).fill(0)
-            inspected
+            val preview = inspected.firstOrNull { !it.info && it.supported }
+                ?: inspected.firstOrNull { !it.info }
+                ?: throw UnsafeProxyConfiguration(SafeProxyConfig.RejectionReason.Protocol)
+            try {
+                SafeProxyConfig.project(raw, preview.index).fill(0)
+                // Unsupported protocol types are excluded from the node list;
+                // provider notices stay display-only.
+                inspected.filter { it.info || it.supported }
+            } catch (failure: UnsafeProxyConfiguration) {
+                if (failure.reason != SafeProxyConfig.RejectionReason.EndpointHostname) throw failure
+                // A hostname endpoint is a connection-time concern: its resolution is
+                // separately authorized when a connection is prepared, never at
+                // listing/selection/storage time. The strict projection above must not
+                // poison the snapshot (and, through it, the recovery journal) for the
+                // whole subscription when only the endpoint form is a hostname: fall
+                // back to the preparation-validated list, whose hostnames stay
+                // unresolved originals. No connection config is produced from them here.
+                SafeProxyConfig.validateForPreparation(raw)
+            }
         }
         return LocalSubscriptionSnapshot(if (until != null && until <= now()) LocalSubscriptionStatus.EXPIRED else LocalSubscriptionStatus.READY,
             true, true, nodes, until, usage = usage)
@@ -1653,13 +1671,16 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
                 val snapshot = refreshLocked(expectedEpoch) { fresh, raw, freshBinding, freshEpoch ->
                     if (fresh.status != LocalSubscriptionStatus.READY) return@refreshLocked
                     val selected = (intent as? SelectionIntent.Selected)?.selection
-                    index = authority.choices.indexOfFirst { it.selection === selected && !it.info }
-                    if (index < 0) {
+                    val position = authority.choices.indexOfFirst { it.selection === selected && !it.info }
+                    // Choices exclude unsupported types; preparation needs the
+                    // node's original index in the raw artifact.
+                    index = authority.choiceBase.getOrNull(position)?.index ?: -1
+                    if (position < 0 || index < 0) {
                         result = ConfigPreparation.SelectionRequired(authority.choices.toList()); return@refreshLocked
                     }
                     binding = freshBinding; epoch = freshEpoch; until = fresh.validUntil
                     selectionAtPreparation = authority.selected
-                    preparedNode = authority.choices[index].let {
+                    preparedNode = authority.choices[position].let {
                         com.gccwebos.android.core.PreparedNodeLabel(it.selection, it.name, it.protocol)
                     }
                     rawCopy = raw.copyOf()

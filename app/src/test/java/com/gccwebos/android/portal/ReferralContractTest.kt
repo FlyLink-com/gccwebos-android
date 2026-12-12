@@ -14,19 +14,23 @@ class ReferralContractTest {
     private val profile = """{"profile":{"eligible":true,"linkPath":null,"policy":{"policyRef":"referral_fixture_v2","version":2,"effectiveAt":"2026-09-30T00:00:00.000Z","rateBps":735,"rounding":"half_up","attributionDays":47,"confirmationDays":9},"attributionDays":47}}"""
     private val performance = """{"performance":{"registrations":4,"firstRechargeConversions":1,"creditedFirstRechargeCoins":17,"pendingRewardCoins":3,"availableRewardCoins":5,"reversedRewardCoins":2,"conversionRate":0.25,"reconciliationRequired":false}}"""
     private fun reject(action: () -> Unit) { try { action(); fail("Expected rejection") } catch (_: IllegalArgumentException) {} }
-    private fun assertNativeHeaders(request: Request) {
-        assertEquals("https://portal.gccwebos.com", request.header("Origin")); assertEquals("portal.gccwebos.com", request.header("Host"))
-        assertEquals("native_referral_fixture", request.header("X-Portal-Session")); assertEquals("no-store", request.header("Cache-Control"))
-        assertNull(request.header("Authorization")); assertNull(request.header("Cookie")); assertNull(request.header("Idempotency-Key"))
+    private fun assertFormalHeaders(request: Request) {
+        assertEquals("Bearer formal_access_token_fixture", request.header("Authorization"))
+        assertEquals("no-store", request.header("Cache-Control"))
+        assertNull(request.header("X-Portal-Session")); assertNull(request.header("Cookie"))
     }
-    @Test fun onlyTwoReadsAndEmptyLinkPostUseMatchingPortalOriginHostAndNativeHeader() {
-        for (route in listOf(ReferralJson.PROFILE, ReferralJson.PERFORMANCE)) {
-            val request = portalReferralRequest(policy, route, null, Secret("native_referral_fixture"))
-            assertNativeHeaders(request); assertEquals("GET", request.method); assertNull(request.body)
-            assertEquals("https://portal.gccwebos.com$route", request.url.toString())
+    @Test fun onlyTwoReadsAndEmptyLinkPostUseFormalRoutesAndBearerHeader() {
+        for ((route, formal) in listOf(ReferralJson.PROFILE to "/api/read/v1/me/referral/profile",
+            ReferralJson.PERFORMANCE to "/api/read/v1/me/referral/performance")) {
+            val request = portalReferralRequest(policy, route, null, Secret("formal_access_token_fixture"))
+            assertFormalHeaders(request); assertEquals("GET", request.method); assertNull(request.body)
+            assertNull(request.header("Idempotency-Key"))
+            assertEquals("https://portal.gccwebos.com$formal", request.url.toString())
         }
-        val create = portalReferralRequest(policy, ReferralJson.LINK, "{}", Secret("native_referral_fixture"))
-        assertNativeHeaders(create); assertEquals("POST", create.method)
+        val create = portalReferralRequest(policy, ReferralJson.LINK, "{}", Secret("formal_access_token_fixture"))
+        assertFormalHeaders(create); assertEquals("POST", create.method)
+        assertEquals("https://portal.gccwebos.com/api/write/v1/me/referral/link", create.url.toString())
+        assertTrue(create.header("Idempotency-Key")!!.startsWith("referral-"))
         val buffer = Buffer(); requireNotNull(create.body).writeTo(buffer); assertEquals("{}", buffer.readUtf8())
     }
     @Test fun unrelatedRoutesQueryFragmentsAndWrongMethodsBodiesCannotReachAdapter() {
@@ -35,11 +39,11 @@ class ReferralContractTest {
             "/api/portal/coins/recharge/orders" to "{}", "/api/admin/referral/profile" to null,
             ReferralJson.PROFILE to "{}", ReferralJson.PERFORMANCE to "{}", ReferralJson.LINK to null,
             ReferralJson.LINK to "", ReferralJson.LINK to "{ }", ReferralJson.LINK to "{\"email\":\"fixture@example.invalid\"}")) {
-            reject { portalReferralRequest(policy, route, body, Secret("native_referral_fixture")) }
+            reject { portalReferralRequest(policy, route, body, Secret("formal_access_token_fixture")) }
         }
         reject { OriginPolicy("http://portal.gccwebos.com", emptySet()) }
         reject { OriginPolicy("https://portal.gccwebos.com@untrusted.invalid", emptySet()) }
-        for (invalidSession in listOf("", "ab", "Native_upper", "native.referral", "native/referral", "native referral", "a".repeat(97))) {
+        for (invalidSession in listOf("", "ab", "native/referral", "native referral", "a".repeat(4097))) {
             reject { portalReferralRequest(policy, ReferralJson.PROFILE, null, Secret(invalidSession)) }
         }
     }

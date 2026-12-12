@@ -79,3 +79,10 @@ TDD 证据另存于 ignored `.build-output/`：permission tickets 8 red/1 fail�
 ```
 
 仅在已授权、空闲的测试机上安装 app/test APK，选择上述 instrumentation 单一用例；不得覆盖现有候选数据。native preBuild 校验两个 ABI 固定摘要与 GPL notices，APK 检查确认两个 ABI 的 ELF >=16 KiB alignment，unsigned release 含 production JNI 且排除 Lab 组件。正式 release signing、全协议真实节点互通和 B2 仍是独立门禁。
+
+## 2026-12-12 引擎打包复核（主干 8d804172）
+
+- 旧 materialize 钉子失效：artifact 11306235582 已不存在（API 404），且 SafeProxyConfig/ProtocolContractTest 已与旧 SOURCE 98ffd6ba 不一致，`--can-reuse` 返回需源码重建。
+- 源码重建可复现：在 Linux x86_64 按 native/README 配方（prepare.sh 校验 Mihomo v1.19.31 commit ab405bad 归档与补丁、Go 1.27.1、NDK r29 29.0.14206865）构建 arm64-v8a/x86_64，两 ABI 的 libgccmihomo.so SHA-256 与 app/build.gradle.kts 钉住值逐字节一致（arm64 `2737f327…`、x86_64 `6e8ab0ed…`）。此前 README 的「不得声称逐字节复现」限定至此解除。
+- 新钉子：main@8d804172 的 workflow_dispatch run 48931485951 产出 artifact 16599401569（ZIP SHA-256 `bae95449…`，179,745,220 字节）；该 run 的原生构建、host packet 测试、lab APK 步均 success，仅模拟器 real-TUN 步 failure。materialize 脚本与 android-native 工作流已改钉新 artifact 与现仓库 FlyLink-com（旧 gccwebos-com 路径已失效）；本地以新钉子完整跑通 materialize，两 ABI 哈希校验通过。
+- 打包行为不变：native/build/jniLibs 两 ABI 齐全时 VPN_ENGINE_PACKAGED 自动为 true，一键启用仍要求订阅 confirmedReady；release/candidate 构建仍由 verifyConnectionLibraries 强制两 ABI 哈希与 GPL notices。普通 debug APK（8d804172 + 上述 .so）已含双 ABI libgccmihomo.so 与两份 GPL notice，并已安装到 OPPO PFJM10（保数据）；真机一键连接（授权框、真实节点出口、断开/重连）待手机解锁后验证，本节不声称已通过，也不构成发版放行。

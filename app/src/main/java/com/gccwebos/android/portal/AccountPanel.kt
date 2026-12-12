@@ -9,7 +9,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.ColumnScope
@@ -90,9 +89,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 
+/** Current subscription origin plus the legacy origin retained for old links. */
+internal val productionSubscriptionOrigins = setOf(
+    "https://sub.flinkvpn.com",
+    "https://sub.gccwebos.com",
+)
+
 /** Source-confirmed origins; constructing a client does not contact production. */
 internal fun productionRepository(context: Context): PortalRepository {
-    val policy = OriginPolicy("https://portal.gccwebos.com", setOf("https://sub.gccwebos.com"))
+    val policy = OriginPolicy("https://portal.gccwebos.com", productionSubscriptionOrigins)
     return PortalRepository(HttpsPortalTransport(policy), EncryptedDeliveryStore(context), policy, SystemClock::elapsedRealtime,
         sessions = EncryptedSessionStore(context), profiles = EncryptedLocalProfileStore(context),
         allowHostnamePreparation = BuildConfig.CONNECTION_ENDPOINT_HOSTNAME,
@@ -414,9 +419,10 @@ internal class AccountController(private val repository: PortalRepository, priva
         return true
     }
     fun login() {
-        if (busy || challengeLoading) return
-        if (expireLoginChallengeIfNeeded()) return
-        val human = challenge ?: return
+        if (busy) return
+        // Formal Cognito login has no human-challenge question; the
+        // internal contract keeps a placeholder reference only.
+        val human = challenge ?: HumanChallenge("cognito", "")
         val submittedAccount = account.trim()
         val submittedEmail = submittedAccount.takeIf { Regex("[^\\s@]+@[^\\s@]+").matches(it) }
         emailHint = null; secondFactorEmail = null
@@ -443,6 +449,11 @@ internal class AccountController(private val repository: PortalRepository, priva
             factorReference = null; secondFactorEmail = null; acceptAuthenticated(result.session, submittedEmail); loadResource()
         }
     }
+    suspend fun forgotPassword(email: String) = repository.forgotPassword(email)
+    suspend fun confirmForgotPassword(email: String, code: String, newPassword: String) =
+        repository.confirmForgotPassword(email, code, newPassword)
+    suspend fun changePassword(current: String, newPassword: String) =
+        repository.changePassword(current, newPassword)
     private suspend fun acceptAuthenticated(value: Session, submittedEmail: String? = null) {
         val remaining = repository.remainingSessionMillis()
         val usageIdentity = repository.captureAccountUsageAuthentication(AccountUsageOwner.fromSession(value))
@@ -555,7 +566,8 @@ internal class AccountController(private val repository: PortalRepository, priva
         importStatus = null; importRejection = null; deliveryReceived = false; resource = null
         try {
             if (repository.localSubscriptions.sourceKind() != ManualSourceKind.LegacyRemote ||
-                localSubscription.hasProfile && !repository.hasPendingLegacyRecovery()) {
+                localSubscription.hasProfile && localSubscription.nodes.isNotEmpty() &&
+                !repository.hasPendingLegacyRecovery()) {
                 // Wallet login never silently replaces a separately saved local VPN capability.
                 publish(repository.refreshWithObservation())
             } else {
@@ -672,6 +684,11 @@ internal fun AccountPanel(state: AccountController, compactLogin: Boolean = fals
                           registrationOverride: RegistrationController? = null,
                           startRegistration: Boolean = false) {
     var confirmLogout by remember { mutableStateOf(false) }
+    var showForgot by remember(state) { mutableStateOf(false) }
+    val forgotScope = rememberCoroutineScope()
+    val forgotFlow = remember(state) { PasswordFlowController(forgotScope,
+        forgotAction = state::forgotPassword, confirmAction = state::confirmForgotPassword,
+        changeAction = state::changePassword) }
     var registering by remember(state, startRegistration) { mutableStateOf(startRegistration) }
     val registrationScope = rememberCoroutineScope()
     val registration = remember(state, registrationOverride) {
@@ -685,11 +702,7 @@ internal fun AccountPanel(state: AccountController, compactLogin: Boolean = fals
             if (registering) RegistrationPanel(registration, registrationOpener, onLogin = {
                 state.account = registration.completedLoginEmail() ?: registration.email
                 registering = false
-            }) else CompactLoginPanel(state, onRegister = {
-                registration.email = state.account
-                state.password = ""
-                registering = true
-            })
+            }) else CompactLoginPanel(state)
         }
         else Spacer(Modifier.size(24.dp).testTag("login-starting"))
     } else AccountPanelContent(useCard = !compactLogin || state.authenticated) {
@@ -730,15 +743,15 @@ internal fun AccountPanel(state: AccountController, compactLogin: Boolean = fals
             OutlinedTextField(state.password, { state.password = it }, label = { Text("密码") }, enabled = !state.busy,
                 visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().testTag("login-password")
                     .semantics { contentType = ContentType.Password })
-            state.challenge?.let { challenge ->
-                SupportingText(challenge.prompt)
-                OutlinedTextField(state.answer, { state.answer = it }, label = { Text("验证题答案") }, enabled = !state.busy,
-                    modifier = Modifier.fillMaxWidth().testTag("login-answer"))
-            }
-            TextButton(onClick = state::challenge, enabled = !state.busy,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("login-challenge")) { Text("获取／更换验证题") }
-            BrandButton("登录", state::login, enabled = !state.busy && state.challenge != null && state.account.isNotBlank() && normalizedLoginPassword(state.password).isNotEmpty() && state.answer.isNotBlank(),
+            BrandButton("登录", state::login, enabled = !state.busy && state.account.isNotBlank() && normalizedLoginPassword(state.password).isNotEmpty(),
                 modifier = Modifier.testTag("login-submit"))
+            if (showForgot) ForgotPasswordPanel(forgotFlow, onBack = {
+                if (forgotFlow.email.isNotBlank()) state.account = forgotFlow.email
+                showForgot = false
+            }) else TextButton(onClick = { forgotFlow.reset(); forgotFlow.email = state.account; showForgot = true },
+                enabled = !state.busy,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("login-forgot-password")) {
+                Text("忘记密码") }
         }
     }
     if (confirmLogout) LogoutDialog(onConfirm = { confirmLogout = false; state.logout() }, onDismiss = { confirmLogout = false })
@@ -759,7 +772,6 @@ internal fun LogoutDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
         secondary = GccDialogAction("取消", onDismiss, testTag = "logout-cancel"))
 }
 
-internal const val OFFICIAL_REGISTRATION_URL = "https://portal.gccwebos.com/portal/register/"
 
 /** Production login and second-factor forms share the background without an outer card. */
 @Composable
@@ -771,17 +783,19 @@ private fun AccountPanelContent(useCard: Boolean, content: @Composable ColumnSco
 
 /** Form entry owns only the question lifecycle, never authentication or account storage. */
 @Composable
-private fun CompactLoginPanel(state: AccountController, onRegister: () -> Unit) {
+private fun CompactLoginPanel(state: AccountController) {
     val keyboard = LocalSoftwareKeyboardController.current
     val topGap = if (WindowInsets.ime.getBottom(LocalDensity.current) > 0) 0.dp else 36.dp
     var loginLease by remember(state) { mutableStateOf<Long?>(null) }
+    var showForgot by remember(state) { mutableStateOf(false) }
+    val forgotScope = rememberCoroutineScope()
+    val forgotFlow = remember(state) { PasswordFlowController(forgotScope,
+        forgotAction = state::forgotPassword, confirmAction = state::confirmForgotPassword,
+        changeAction = state::changePassword) }
     DisposableEffect(state) {
         val lease = state.enterLoginForm()
         loginLease = lease
         onDispose { state.leaveLoginForm(lease) }
-    }
-    LaunchedEffect(state, loginLease, state.busy, state.restoring, state.foregroundCheckPending) {
-        loginLease?.let(state::ensureLoginChallenge)
     }
     // 「记住账号」: the remembered account is read off the main thread after the first frame; when it fills the
     // account field the cursor goes to the password field, once the page's enter motion has settled (so the
@@ -805,6 +819,10 @@ private fun CompactLoginPanel(state: AccountController, onRegister: () -> Unit) 
     }
     Column(Modifier.fillMaxWidth().padding(top = topGap).testTag("plain-login-layout"),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (showForgot) ForgotPasswordPanel(forgotFlow, onBack = {
+            if (forgotFlow.email.isNotBlank()) state.account = forgotFlow.email
+            showForgot = false
+        }) else
         Column(Modifier.fillMaxWidth().testTag("login-form"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("欢迎回来", style = MaterialTheme.typography.headlineSmall,
@@ -819,27 +837,6 @@ private fun CompactLoginPanel(state: AccountController, onRegister: () -> Unit) 
                 enabled = !state.busy, keyboardType = KeyboardType.Password, password = true,
                 modifier = Modifier.focusRequester(passwordFocus).semantics { contentType = ContentType.Password })
             RememberAccountRow(state.rememberAccount, enabled = !state.busy, onChange = state::updateRememberAccount)
-            BoxWithConstraints(Modifier.fillMaxWidth().testTag("login-answer-question-row")) {
-                val answerField: @Composable (Modifier) -> Unit = { modifier ->
-                    CompactLoginField(state.answer, { state.answer = it }, "输入算术题答案", "login-answer",
-                        enabled = !state.busy && !state.challengeLoading && state.challenge != null,
-                        keyboardType = KeyboardType.Text, modifier = modifier,
-                        imeAction = ImeAction.Done, onDone = { keyboard?.hide() })
-                }
-                val question: @Composable (Modifier) -> Unit = { modifier ->
-                    LoginQuestionPanel(state, modifier, onRefresh = { loginLease?.let(state::refreshLoginChallenge) },
-                        refreshEnabled = loginLease != null && !state.busy && !state.challengeLoading && !state.clearing)
-                }
-                if (maxWidth < 300.dp || LocalDensity.current.fontScale > 1.3f) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        answerField(Modifier.fillMaxWidth())
-                        question(Modifier.fillMaxWidth())
-                    }
-                } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    answerField(Modifier.weight(.44f))
-                    question(Modifier.weight(.56f))
-                }
-            }
             val status = state.error
             status?.let {
                 Text(it, color = if (state.error != null) MaterialTheme.colorScheme.error else Brand.Muted,
@@ -848,12 +845,14 @@ private fun CompactLoginPanel(state: AccountController, onRegister: () -> Unit) 
                         .semantics { liveRegion = LiveRegionMode.Polite })
             }
             BrandButton("登录", { submittedPassword = state.password; state.login() },
-                enabled = !state.busy && !state.challengeLoading && state.challenge != null && state.account.isNotBlank() && normalizedLoginPassword(state.password).isNotEmpty() && state.answer.isNotBlank(),
+                enabled = !state.busy && state.account.isNotBlank() && normalizedLoginPassword(state.password).isNotEmpty(),
                 modifier = Modifier.testTag("login-submit"))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onRegister, enabled = !state.busy && !state.restoring && !state.foregroundCheckPending,
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("login-register")) { Text("注册") }
-            }
+            TextButton(onClick = { forgotFlow.email = state.account; forgotFlow.reset()
+                    forgotFlow.email = state.account; showForgot = true },
+                enabled = !state.busy,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("login-forgot-password")) {
+                Text("忘记密码") }
+            // Registration is closed on the formal backend; no entry is offered.
         }
     }
 }
@@ -990,9 +989,14 @@ internal fun SecurityStatusPanel(state: AccountController, autoLoad: Boolean, re
         }
     }
     if (!state.authenticated || state.restoring || state.foregroundCheckPending) return
-    // 账户与安全 has exactly two functions: 通行密钥 and 绑定身份验证器. No account-resource detail here.
+    // 账户与安全: 通行密钥, 绑定身份验证器 and 修改密码. No account-resource detail here.
     val status = state.security
     var confirmLogout by remember { mutableStateOf(false) }
+    var showChangePassword by remember(state, state.authSessionGeneration) { mutableStateOf(false) }
+    val changeScope = rememberCoroutineScope()
+    val changeFlow = remember(state, state.authSessionGeneration) { PasswordFlowController(changeScope,
+        forgotAction = state::forgotPassword, confirmAction = state::confirmForgotPassword,
+        changeAction = state::changePassword) }
     SectionCard(Modifier.testTag("account-security-state"), contentPadding = PaddingValues(horizontal = GccSpacing.Medium, vertical = GccSpacing.ExtraSmall),
         verticalSpacing = 0.dp) {
         if (status == null && state.busy) {
@@ -1006,7 +1010,15 @@ internal fun SecurityStatusPanel(state: AccountController, autoLoad: Boolean, re
             SecurityRow(R.drawable.brand_shield, "绑定身份验证器", status?.let { if (it.authenticatorBound) "已绑定" else "未绑定" },
                 on = status?.authenticatorBound == true, tag = "security-authenticator")
         }
-        // Kept (not a third feature): 退出登录 = log out and forget this device's account subscription.
+        HorizontalDivider(color = Brand.Border.copy(alpha = .35f))
+        if (showChangePassword) ChangePasswordPanel(changeFlow, onClose = {
+            changeFlow.reset(); showChangePassword = false
+        }) else TextButton(onClick = { changeFlow.reset(); showChangePassword = true },
+            enabled = !state.clearing,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("security-change-password")) {
+            Text("修改密码", style = MaterialTheme.typography.bodySmall, color = Brand.Muted)
+        }
+        // Kept: 退出登录 = log out and forget this device's account subscription.
         HorizontalDivider(color = Brand.Border.copy(alpha = .35f))
         TextButton(onClick = { confirmLogout = true }, enabled = !state.clearing,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("account-logout")) {

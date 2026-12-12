@@ -30,8 +30,8 @@
     "sha1_official": "87e2bb7e9be5d6a1c6cdf5ec40dd4e0c6d07c30b",
     "sha256_downloaded": "4abbbcdc842f3d4879206e9695d52709603e52dd68d3c1fff04b3b5e7a308ecf"
   },
-  "go_mod_sha256": "de9c64f3fe8c3f6b1cc1f91943d39b592137b3b1808bf75cdc561b54920a058d",
-  "go_sum_sha256": "bfa0242eab4f4d2d52843642f55f5b921eb17007cca6afaca1a49ee3c6d035d6",
+  "go_mod_sha256": "48741ee8dd1ef9ed60efb3a8c8e02d404a5feb5ccb6468efbbb89d8a17e59975",
+  "go_sum_sha256": "d0c47161e8660877c52e8cfa279ecd1a8fff760b0d8344fbc59f9f886a6062e1",
   "build_tags": [
     "cmfa",
     "with_gvisor"

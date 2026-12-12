@@ -179,7 +179,7 @@ class MobileParityUiTest {
         // Compact form admission owns the challenge; a preseeded question is intentionally invalidated.
         compose.onNodeWithTag("nav-Profile").performClick()
         compose.onNodeWithTag("mine-go-login").performScrollTo().performClick()
-        compose.waitUntil(10_000) { state.challenge != null && !state.challengeLoading }
+        compose.waitUntil(10_000) { !state.busy }
         compose.runOnIdle { state.answer = "3"; state.login() }; compose.waitUntil(10_000) { started.isCompleted }
         compose.runOnIdle { state.onForeground(); assertTrue(state.foregroundCheckPending) }
         // Same-session validation retains navigation, but cannot expose commerce actions.
@@ -222,7 +222,7 @@ class MobileParityUiTest {
         }
         compose.onNodeWithTag("nav-Profile").performClick()
         compose.onNodeWithTag("mine-go-login").performScrollTo().performClick()
-        compose.waitUntil(10_000) { state.challenge != null && !state.challengeLoading }
+        compose.waitUntil(10_000) { !state.busy }
         compose.runOnIdle { state.answer = "3"; state.login() }
         compose.waitUntil(10_000) { state.authenticated && !state.busy }
         compose.onNodeWithTag("nav-Connect").performClick()
@@ -308,10 +308,9 @@ class MobileParityUiTest {
         // so reach it through a fresh offline login.
         compose.onNodeWithTag("account-logout").assertDoesNotExist()
         compose.onNodeWithTag("account-reset").assertDoesNotExist()
-        compose.waitUntil(10_000) { state.challenge != null && !state.challengeLoading }
+        compose.waitUntil(10_000) { !state.busy }
         compose.onNodeWithTag("login-account").performScrollTo().performTextInput("fixture@example.invalid")
         compose.onNodeWithTag("login-password").performScrollTo().performTextInput("synthetic")
-        compose.onNodeWithTag("login-answer").performScrollTo().performTextInput("3")
         compose.onNodeWithTag("login-submit").performScrollTo().performClick()
         compose.waitUntil(10_000) { state.authenticated && !state.busy }
         compose.onNodeWithTag("mine-security").performScrollTo().performClick()

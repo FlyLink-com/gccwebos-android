@@ -121,7 +121,8 @@ class LegacySubscriptionRecoveryTest {
                 "/api/portal/resources/current/setup" -> {
                     assertEquals(setOf("idempotencyKey"), JSONObject(body!!).keys().asSequence().toSet())
                     val stage = requireNotNull(store.journal)
-                    assertEquals(LegacyRecoveryPhase.ATTEMPT, stage.phase)
+                    assertTrue(stage.phase == LegacyRecoveryPhase.ATTEMPT ||
+                        stage.phase == LegacyRecoveryPhase.ACKNOWLEDGED)
                     assertEquals(stage.candidate.operationKey, JSONObject(body).getString("idempotencyKey"))
                     WireResponse(setupStatus, """{"delivery":{"handoffRef":"$handoff","kind":"subscription_url","subscriptionUrl":"$url"}}""")
                 }
@@ -224,13 +225,62 @@ class LegacySubscriptionRecoveryTest {
         } finally { cached.close() }
     }
 
-    @Test fun disablingHostnamePreparationRetainsStrictEndpointRejection() = runTest {
+    @Test fun hostnameImportCompletesRecoveryWithoutConnectionConfigWhenPreparationDisabled() = runTest {
+        // Regression for the debug-only deadlock: a hostname endpoint used to abort the
+        // import at projection time (UNSUPPORTED_CONFIGURATION/EndpointHostname) and leave
+        // the legacy recovery journal stuck at ACKNOWLEDGED forever, which bricked node
+        // selection for the whole subscription. The projection only builds the connection
+        // preview, so a hostname endpoint must not abort the profile commit; with
+        // projected == null no connection config is produced from it.
         val h = Harness()
         h.content = yaml.replace("192.0.2.31", "synthetic-endpoint.invalid")
         h.login()
         val result = h.repo.refreshAndImport()
+        assertEquals(ImportStatus.IMPORTED, result.status)
+        assertNull(result.rejection)
+        h.assertImported()
+        assertTrue(h.events.contains("profile-save"))
+        assertTrue(h.events.contains("journal-clear"))
+        assertNull(h.repo.copyImportedConfig())
+        val snapshot = h.repo.localSubscriptions.snapshot()
+        assertEquals(LocalSubscriptionStatus.READY, snapshot.status)
+        assertTrue(snapshot.nodes.single().supported)
+        val cached = requireNotNull(h.profiles.read())
+        try {
+            val bytes = cached.copyBytes()
+            try { assertTrue("Original synthetic artifact must be preserved", bytes.contentEquals(h.content.toByteArray())) }
+            finally { bytes.fill(0) }
+        } finally { cached.close() }
+    }
+
+    @Test fun acknowledgedJournalClearsOnHostnameRetryWhenPreparationDisabled() = runTest {
+        // The stuck-journal shape from the device: the first attempt acked the reveal
+        // and then failed at download, leaving the journal at ACKNOWLEDGED; the retry
+        // downloads a hostname-endpoint profile and must complete the recovery instead
+        // of failing at projection and leaving the journal stuck again.
+        val h = Harness(); val old = h.old(); h.login(); h.downloadFailure = PortalFailure.Reason.NETWORK
+        failure(PortalFailure.Reason.NETWORK) { h.repo.refreshAndImport() }
+        assertSame(old, h.store.value); assertEquals(LegacyRecoveryPhase.ACKNOWLEDGED, h.store.journal!!.phase)
+        h.downloadFailure = null
+        h.content = yaml.replace("192.0.2.31", "synthetic-endpoint.invalid")
+        val result = h.repo.refreshAndImport()
+        assertEquals(ImportStatus.IMPORTED, result.status)
+        h.assertImported()
+        assertNull(h.repo.copyImportedConfig())
+        val snapshot = h.repo.localSubscriptions.snapshot()
+        assertEquals(LocalSubscriptionStatus.READY, snapshot.status)
+        assertTrue(snapshot.nodes.single().supported)
+    }
+
+    @Test fun hostnamePreparationDisabledStillRejectsOtherUnsupportedNodeOptions() = runTest {
+        // Only the hostname form is tolerated; any other unsupported node option must
+        // still abort the import strictly when hostname preparation is disabled.
+        val h = Harness()
+        h.content = yaml.replace("192.0.2.31", "synthetic-endpoint.invalid") + "\n    unknown-option: true"
+        h.login()
+        val result = h.repo.refreshAndImport()
         assertEquals(ImportStatus.UNSUPPORTED_CONFIGURATION, result.status)
-        assertEquals(com.gccwebos.android.vpn.SafeProxyConfig.RejectionReason.EndpointHostname, result.rejection)
+        assertEquals(com.gccwebos.android.vpn.SafeProxyConfig.RejectionReason.NodeOptions, result.rejection)
         assertFalse(h.events.contains("profile-save"))
         assertNull(h.repo.copyImportedConfig())
     }
@@ -342,13 +392,15 @@ class LegacySubscriptionRecoveryTest {
         assertEquals(1, h.ackCalls().map { JSONObject(it.body!!).getString("handoffRef") }.distinct().size)
     }
 
-    @Test fun failedDownloadRetainsAcknowledgedStageAndDoesNotRevealOrAckAgain() = runTest {
+    @Test fun failedDownloadRetainsAcknowledgedStageAndRevealsCurrentUrlOnRetry() = runTest {
         val h = Harness(); val old = h.old(); h.login(); h.downloadFailure = PortalFailure.Reason.NETWORK
         failure(PortalFailure.Reason.NETWORK) { h.repo.refreshAndImport() }
         assertSame(old, h.store.value); assertEquals(LegacyRecoveryPhase.ACKNOWLEDGED, h.store.journal!!.phase)
         h.downloadFailure = null
         assertEquals(ImportStatus.IMPORTED, h.repo.refreshAndImport().status); h.assertImported()
-        assertEquals(1, h.setupCalls().size); assertEquals(1, h.ackCalls().size); assertEquals(2, h.downloads)
+        // Nodes are still empty, so the retry re-reveals the current stored
+        // URL instead of reusing a possibly superseded candidate.
+        assertEquals(2, h.setupCalls().size); assertEquals(2, h.ackCalls().size); assertEquals(2, h.downloads)
     }
 
     @Test fun unsafeDownloadedConfigurationNeverReplacesOriginalOrPublishesProfile() = runTest {

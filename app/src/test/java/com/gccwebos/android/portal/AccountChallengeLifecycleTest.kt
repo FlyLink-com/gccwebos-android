@@ -116,30 +116,17 @@ class AccountChallengeLifecycleTest {
         assertEquals("Server fixture prompt 3", loginQuestionText(f.state))
     }
 
-    @Test fun monotonicExpiryInvalidatesAnswerWithoutAutomaticFetchOrPasswordSubmission() = runTest {
+    @Test fun monotonicExpiryInvalidatesAnswerAndFormalLoginNeedsNoQuestion() = runTest {
+        // Formal Cognito login has no human-challenge question: an expired
+        // legacy question never blocks submission and is never refetched.
         val f = Fixture(backgroundScope) { testScheduler.currentTime }; f.questionReply = { question(it, 1) }
         val lease = f.state.enterLoginForm(); f.state.ensureLoginChallenge(lease); runCurrent(); f.fill()
         advanceTimeBy(1001); runCurrent()
         assertTrue(f.state.challengeExpired); assertNull(f.state.challenge); assertEquals("", f.state.answer)
         assertEquals("换一道题", loginQuestionText(f.state))
-        assertEquals("p", f.state.password); f.state.login(); f.state.ensureLoginChallenge(lease); runCurrent()
-        assertEquals(1, f.questions); assertTrue(f.calls.none { it.path == "/api/portal/password/session" })
-        f.state.challenge(); runCurrent(); assertEquals(2, f.questions); assertFalse(f.state.challengeExpired)
-
-        // Simulate elapsedRealtime advancing in deep sleep before the delay/Handler fires.
-        for (foreground in listOf(false, true)) {
-            var elapsed = 0L
-            val asleep = Fixture(backgroundScope) { elapsed }; asleep.questionReply = { question(it, 1) }
-            val asleepLease = asleep.state.enterLoginForm(); asleep.state.ensureLoginChallenge(asleepLease)
-            runCurrent(); asleep.fill(); elapsed = 1001L
-            assertNotNull(asleep.state.challenge)
-            if (foreground) asleep.state.onForeground() else asleep.state.login()
-            assertTrue(asleep.state.challengeExpired); assertNull(asleep.state.challenge)
-            assertEquals("", asleep.state.answer); assertEquals("p", asleep.state.password)
-            asleep.state.ensureLoginChallenge(asleepLease); runCurrent()
-            assertEquals(1, asleep.questions)
-            assertTrue(asleep.calls.none { it.path == "/api/portal/password/session" })
-        }
+        assertEquals("p", f.state.password); f.state.login(); runCurrent()
+        assertEquals(1, f.questions)
+        assertEquals(1, f.calls.count { it.path == "/api/portal/password/session" })
     }
 
     @Test fun challengeFailureKeepsTypedReasonAndRefreshClearsIt() = runTest {

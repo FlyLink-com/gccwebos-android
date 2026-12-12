@@ -69,6 +69,7 @@ object SafeProxyConfig {
     private val bbrProfiles = setOf("conservative", "standard", "aggressive")
     private val ciphers = setOf("aes-128-gcm", "aes-192-gcm", "aes-256-gcm", "chacha20-ietf-poly1305")
     private val fingerprints = setOf("chrome", "firefox", "safari", "ios", "edge")
+    private val supportedTypes = setOf("ss", "vless", "hysteria2", "tuic")
     private val uuidPattern = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
     /** Display-only metadata; names/indexes are never stable authorization or connection IDs.
@@ -85,24 +86,25 @@ object SafeProxyConfig {
     }
     /** Returns the original endpoint only after every node has passed preparation validation. */
     fun selectedEndpoint(yaml: ByteArray, selectedIndex: Int): String = classified(RejectionReason.InputSyntax) {
-        string(selected(preparation(yaml).proxies, selectedIndex), "server", RejectionReason.Endpoint)
+        string(selected(preparation(yaml), selectedIndex), "server", RejectionReason.Endpoint)
     }
     /** Worker-only metadata, never credentials, UI details, a resolved address or connection authority. */
-    internal class ProbeEndpoint internal constructor(val endpoint: String, val port: Int, val protocol: String,
-        val obfuscated: Boolean) {
+    internal class ProbeEndpoint internal constructor(val index: Int, val endpoint: String, val port: Int,
+        val protocol: String, val obfuscated: Boolean) {
         override fun toString() = "ProbeEndpoint(<redacted>)"
     }
     /** Validate every node before extracting any target; no display-only or partial-list fallback. */
     internal fun probeEndpoints(yaml: ByteArray): List<ProbeEndpoint> = classified(RejectionReason.InputSyntax) {
-        preparation(yaml).proxies.map { proxy ->
+        preparation(yaml).let { prep -> prep.summaries.filter { !it.info }.map { it to prep.proxies[it.index] } }
+            .map { (summary, proxy) ->
             val protocol = string(proxy, "type", RejectionReason.Protocol)
-            ProbeEndpoint(string(proxy, "server", RejectionReason.Endpoint), proxy["port"] as Int, protocol,
-                protocol == "hysteria2" && "obfs" in proxy)
+            ProbeEndpoint(summary.index, string(proxy, "server", RejectionReason.Endpoint), proxy["port"] as Int,
+                protocol, protocol == "hysteria2" && "obfs" in proxy)
         }
     }
     /** Only the selected endpoint is replaced; this validates the address, not its resolution or lease. */
     fun projectResolved(yaml: ByteArray, selectedIndex: Int, ipv4: String): ByteArray = classified(RejectionReason.InputSyntax) {
-        val proxy = selected(preparation(yaml).proxies, selectedIndex)
+        val proxy = selected(preparation(yaml), selectedIndex)
         this.ipv4(ipv4)
         projection(node(proxy, allowHostname = true).put("server", ipv4))
     }
@@ -110,13 +112,23 @@ object SafeProxyConfig {
      * name and the normalized engine DTO, so key order, whitespace and other nodes never change it.
      * Keys contain credential material in digested form only; never log, persist or display them. */
     internal fun selectionKeys(yaml: ByteArray): List<String> = classified(RejectionReason.InputSyntax) {
-        input(yaml).map { p ->
-            val digest = MessageDigest.getInstance("SHA-256")
-            digest.update(string(p, "name", RejectionReason.NodeOptions).toByteArray(Charsets.UTF_8))
-            digest.update(0)
-            digest.update(canonical(node(p, allowHostname = true)).toByteArray(Charsets.UTF_8))
-            val bytes = digest.digest()
-            try { Base64.getEncoder().encodeToString(bytes) } finally { bytes.fill(0) }
+        // Aligned with validateForPreparation summaries: unsupported protocol
+        // types are excluded; a supported node with invalid options rejects.
+        input(yaml).mapIndexedNotNull { index, p ->
+            val metadata = summary(index, p)
+            if (!metadata.info && metadata.protocol !in supportedTypes) return@mapIndexedNotNull null
+            try {
+                val digest = MessageDigest.getInstance("SHA-256")
+                digest.update(string(p, "name", RejectionReason.NodeOptions).toByteArray(Charsets.UTF_8))
+                digest.update(0)
+                digest.update(canonical(node(p, allowHostname = true)).toByteArray(Charsets.UTF_8))
+                val bytes = digest.digest()
+                try { Base64.getEncoder().encodeToString(bytes) } finally { bytes.fill(0) }
+            } catch (failure: Exception) {
+                // A malformed provider notice is never selectable and must not
+                // zero the supported list; supported nodes still reject whole.
+                if (metadata.info) "" else throw failure
+            }
         }
     }
     private fun canonical(value: Any?): String = when (value) {
@@ -135,24 +147,39 @@ object SafeProxyConfig {
     fun project(yaml: ByteArray, selectedIndex: Int): ByteArray = try {
         val proxies = input(yaml)
         classified(RejectionReason.Selection) { require(selectedIndex in proxies.indices) }
-        // Validate ALL nodes. An unsupported mixed node must never disappear silently.
-        val safe = proxies.map(::node)
-        projection(safe[selectedIndex])
+        // Unsupported protocol types and provider notices are excluded and
+        // never projected; every supported sibling keeps legacy strict
+        // validation (including literal-endpoint admission) whole.
+        proxies.forEachIndexed { index, proxy ->
+            val metadata = summary(index, proxy)
+            if (!metadata.info && metadata.protocol in supportedTypes) node(proxy)
+        }
+        projection(node(proxies[selectedIndex]))
     } catch (failure: UnsafeProxyConfiguration) { throw failure }
       catch (_: Exception) { throw UnsafeProxyConfiguration() }
     private class Preparation(val proxies: List<Map<*, *>>, val summaries: List<NodeSummary>)
     private fun preparation(yaml: ByteArray): Preparation {
         val proxies = input(yaml)
-        val summaries = proxies.mapIndexed { index, proxy ->
+        // Unsupported protocol types are excluded, never projected to the
+        // engine; supported nodes with invalid options still reject whole.
+        val summaries = proxies.mapIndexedNotNull { index, proxy ->
             val metadata = summary(index, proxy)
-            node(proxy, allowHostname = true) // Every node is validated; no display-only fallback.
-            metadata
+            when {
+                metadata.info -> metadata
+                metadata.protocol !in supportedTypes -> null
+                else -> { node(proxy, allowHostname = true); metadata }
+            }
         }
+        require(summaries.any { !it.info })
         return Preparation(proxies, summaries)
     }
-    private fun selected(proxies: List<Map<*, *>>, index: Int): Map<*, *> = classified(RejectionReason.Selection) {
-        require(index in proxies.indices)
-        proxies[index]
+    private fun selected(prep: Preparation, index: Int): Map<*, *> {
+        if (index !in prep.proxies.indices) throw UnsafeProxyConfiguration(RejectionReason.Selection)
+        // Excluded entries (unsupported type or provider notice) can never be
+        // selected for preparation, even by their original index.
+        if (prep.summaries.none { it.index == index && !it.info })
+            throw UnsafeProxyConfiguration(RejectionReason.Protocol)
+        return prep.proxies[index]
     }
     private fun summary(index: Int, p: Map<*, *>): NodeSummary {
         val name = string(p, "name", RejectionReason.NodeOptions)
@@ -237,15 +264,16 @@ object SafeProxyConfig {
                 // Missing network is Mihomo's TCP default, explicitly normalized in the DTO.
                 require("network" !in p || p["network"] == "tcp")
                 out.put("uuid", uuid(p)).put("tls", true).put("network", "tcp")
-                    .put("servername", dnsName(p, "servername")).put("udp", boolean(p, "udp", false))
+                    .put("servername", if ("servername" in p) dnsName(p, "servername") else server)
+                    .put("udp", boolean(p, "udp", false))
                 if ("client-fingerprint" in p) { require(p["client-fingerprint"] in fingerprints); out.put("client-fingerprint", p["client-fingerprint"]) }
+                else if ("reality-opts" in p) out.put("client-fingerprint", "chrome")
                 if ("flow" in p) { require(p["flow"] == "xtls-rprx-vision"); out.put("flow", p["flow"]) }
                 if ("packet-encoding" in p) {
                     require(out.getBoolean("udp") && p["packet-encoding"] in setOf("xudp", "packetaddr"))
                     out.put("packet-encoding", p["packet-encoding"])
                 }
                 if ("reality-opts" in p) {
-                    require("client-fingerprint" in p)
                     val r = p["reality-opts"] as? Map<*, *> ?: throw UnsafeProxyConfiguration(RejectionReason.ProtocolOptions)
                     require(r.keys == setOf("public-key", "short-id"))
                     val key = string(r, "public-key")
@@ -258,7 +286,8 @@ object SafeProxyConfig {
                 tls(p, out)
             }
             "hysteria2", "tuic" -> {
-                out.put("password", secret(p, "password")).put("sni", dnsName(p, "sni"))
+                out.put("password", secret(p, "password"))
+                    .put("sni", if ("sni" in p) dnsName(p, "sni") else server)
                 tls(p, out); alpn(p, out)
                 if ("bbr-profile" in p) {
                     val profile = string(p, "bbr-profile")

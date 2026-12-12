@@ -105,6 +105,48 @@ class NodeSelectionUiTest {
         }
     }
 
+    @Test fun readOnlyRowTapAfterInvalidateSelectsWithoutAnotherDownload() {
+        launch()
+        // Login/restore invalidated the handles while the cached nodes stayed listed: the exact
+        // read-only state the nodes page shows on the device (every row labelled 只读).
+        compose.runOnIdle {
+            manager.invalidateNodeSelection()
+            state.sync()
+        }
+        compose.waitUntil(5000) { state.snapshot.choices.isEmpty() }
+        compose.onNodeWithTag("node-choice-0").assertDoesNotExist()
+        compose.onNodeWithTag("node-choice-1").assertDoesNotExist()
+        compose.onNodeWithTag("subscription-node-1").assertHasClickAction()
+        compose.onNodeWithTag("subscription-node-1").performClick()
+        compose.waitUntil(5000) { state.snapshot.selected != null }
+        compose.onNodeWithTag("node-choice-1").assertIsSelected()
+        compose.onNodeWithTag("node-choice-0").assertIsNotSelected()
+        compose.runOnIdle {
+            assertSame(state.snapshot.choices[1].selection, state.snapshot.selected)
+            assertEquals(1, navigationCalls.get())
+            assertEquals(1, reads.get())
+        }
+    }
+
+    @Test fun readOnlyRowLongPressAfterInvalidateSelectsWithoutAnotherDownload() {
+        launch()
+        compose.runOnIdle {
+            manager.invalidateNodeSelection()
+            state.sync()
+        }
+        compose.waitUntil(5000) { state.snapshot.choices.isEmpty() }
+        compose.onNodeWithTag("subscription-node-0").assertHasClickAction()
+        compose.onNodeWithTag("subscription-node-0").performScrollTo().performTouchInput { longClick() }
+        compose.waitUntil(5000) { state.snapshot.selected != null }
+        compose.onNodeWithTag("node-choice-0").assertIsSelected()
+        compose.onNodeWithTag("node-choice-1").assertIsNotSelected()
+        compose.runOnIdle {
+            assertSame(state.snapshot.choices[0].selection, state.snapshot.selected)
+            assertEquals(1, navigationCalls.get())
+            assertEquals(1, reads.get())
+        }
+    }
+
     @Test fun duplicateChoicesStartUnselectedAndClickUsesTheCorrectOpaqueObjectWithoutReading() {
         launch()
         val second = state.snapshot.choices[1].selection

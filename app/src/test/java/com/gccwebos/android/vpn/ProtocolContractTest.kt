@@ -48,8 +48,14 @@ class ProtocolContractTest {
         for ((i, type) in listOf("ss", "vless", "hysteria2", "tuic").withIndex()) {
             assertEquals(type, project(input, i).getJSONArray("proxies").getJSONObject(0).getString("type"))
         }
-        reject(input.replace("type: tuic", "type: vmess"), 0)
-        reject(input.replace("type: ss", "type: vmess"), 3)
+        // Unsupported nodes are excluded from the list/engine, but selecting
+        // one explicitly still rejects; supported siblings remain usable.
+        assertEquals("ss", project(input.replace("type: tuic", "type: vmess"), 0)
+            .getJSONArray("proxies").getJSONObject(0).getString("type"))
+        reject(input.replace("type: tuic", "type: vmess"), 3)
+        assertEquals("tuic", project(input.replace("type: ss", "type: vmess"), 3)
+            .getJSONArray("proxies").getJSONObject(0).getString("type"))
+        reject(input.replace("type: ss", "type: vmess"), 0)
     }
     @Test fun tuicDefaultRendererOptionsNormalizeToUnchangedDto() {
         val keys = listOf("disable-sni", "reduce-rtt", "heartbeat-interval", "max-udp-relay-packet-size", "fast-open", "max-open-streams")
@@ -128,7 +134,9 @@ class ProtocolContractTest {
             reject(source.replace("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE", key))
         }
         for (short in listOf("a", "0g", "1".repeat(18))) reject(source.replace("0123456789abcdef", short))
-        reject(source.replace("    client-fingerprint: \"chrome\"\n", ""))
+        // Missing fingerprint defaults to chrome; an explicit unknown value rejects.
+        assertEquals("chrome", project(source.replace("    client-fingerprint: \"chrome\"\n", ""))
+            .getJSONArray("proxies").getJSONObject(0).getString("client-fingerprint"))
         reject(source.replace("      public-key: \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE\"\n", ""))
         reject(source.replace("      short-id: \"0123456789abcdef\"\n", ""))
         reject(source.replace("client-fingerprint: \"chrome\"", "client-fingerprint: \"random\""))

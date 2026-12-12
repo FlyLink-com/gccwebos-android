@@ -129,11 +129,12 @@ class LocalConnectionLifecycleTest {
             assertTrue(f.gateway.prepare(SelectionIntent.Selected(current)) is ConfigPreparation.SelectionRequired)
         } finally { f.directory.deleteRecursively() }
     }
-    @Test fun mixedUnsupportedArtifactFailsBeforeAnySelectionOrFileWrite() = runTest {
+    @Test fun mixedUnsupportedArtifactOffersOnlyTheSupportedNode() = runTest {
         val f = Fixture()
         try {
             f.bytes = ("proxies:\n" + node() + node().replace("type: ss", "type: vmess")).toByteArray()
-            assertEquals(ConfigPreparation.Unavailable(PreparationFailure.UNSUPPORTED), f.gateway.prepare(SelectionIntent.Choose))
+            val result = f.gateway.prepare(SelectionIntent.Choose) as ConfigPreparation.SelectionRequired
+            assertEquals(1, result.choices.size)
             assertEquals(0, f.directory.listFiles()!!.size)
         } finally { f.directory.deleteRecursively() }
     }

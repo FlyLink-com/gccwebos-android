@@ -1,5 +1,6 @@
 package com.gccwebos.android.portal
 
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -90,8 +91,55 @@ internal class NodeSelectionController(private val manager: LocalSubscriptionMan
         if (accountGeneration != authGeneration()) { invalidate(); return false }
         val accepted = manager.selectNode(selection)
         snapshot = manager.nodeSelectionSnapshot()
+        // Permanent trace: the READY-path tap goes through select() directly, so
+        // without this line a successful tap leaves no logcat trace at all.
+        // Guarded: unit tests run on the JVM where android.util.Log is a stub that
+        // throws; the trace must never break them.
+        try {
+            Log.i("GCCDiag", "select accepted=$accepted status=${snapshot.status} selected=${snapshot.selected != null}")
+        } catch (_: RuntimeException) { }
         message = if (accepted) null else "节点已失效，请刷新后重新选择。"
         return accepted
+    }
+    /**
+     * Select a node that is on screen only as a plain summary (the registry has no opaque handle for
+     * it yet, e.g. after login/restore invalidated the handles while the cached nodes stayed listed):
+     * rebuild the registry from local cached material, then select exactly the tapped node. No network,
+     * no subscription download. A node whose local material is gone stays unselected with the same
+     * failure message as a stale handle; any other state refuses before launching.
+     */
+    fun selectByTarget(target: NodeTarget, onSelected: () -> Unit = {}): Boolean {
+        if (busy || !allowed()) return false
+        if (accountGeneration != authGeneration()) { invalidate(); return false }
+        // Fast path: a refresh landed between render and tap and the registry already has the node.
+        val direct = matchNodeTarget(snapshot.choices, target)
+        if (direct != null) {
+            val accepted = select(direct)
+            if (accepted) onSelected()
+            return accepted
+        }
+        if (snapshot.status != LocalSubscriptionStatus.READY) return false
+        val request = ++generation
+        val account = authGeneration()
+        busy = true; message = null; localReadOnly = true
+        task = scope.launch {
+            try {
+                val rebuilt = withContext(ioDispatcher) { manager.rebuildNodeSelectionFromLocal() }
+                coroutineContext.ensureActive()
+                if (request != generation || account != authGeneration() || !allowed()) return@launch
+                // Release the busy gate before selecting: select() refuses while busy, and the
+                // rebuild is done (the registry is the authority again).
+                if (request == generation) { busy = false; localReadOnly = false }
+                snapshot = manager.nodeSelectionDisplaySnapshot()
+                val local = manager.snapshot()
+                onSnapshot(local.copy(status = snapshot.status))
+                val match = matchNodeTarget(snapshot.choices, target)
+                if (rebuilt && match != null) {
+                    if (select(match)) onSelected()
+                } else message = "节点已失效，请刷新后重新选择。"
+            } finally { if (request == generation) { busy = false; localReadOnly = false } }
+        }
+        return true
     }
     /**
      * Rebuild selectable node handles from local cache only. Used when opaque handles were

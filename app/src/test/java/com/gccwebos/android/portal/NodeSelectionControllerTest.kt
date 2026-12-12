@@ -342,6 +342,41 @@ class NodeSelectionControllerTest {
         }
     }
 
+    @Test fun readOnlyRowSelectRebuildsLocallyWithoutDownloading() = runTest {
+        val f = Fixture(this)
+        f.controller.refresh(); runCurrent()
+        assertEquals(1, f.reads)
+        // Login/restore invalidated the handles while the cached nodes stayed listed: the exact
+        // read-only state the nodes page shows. A tap must rebuild locally and select, no download.
+        f.manager.invalidateNodeSelection()
+        f.controller.sync()
+        assertEquals(LocalSubscriptionStatus.READY, f.controller.snapshot.status)
+        assertTrue(f.controller.snapshot.choices.isEmpty())
+        assertTrue(f.controller.selectByTarget(NodeTarget(1, "duplicate", "ss")))
+        runCurrent()
+        assertEquals(LocalSubscriptionStatus.READY, f.controller.snapshot.status)
+        assertEquals(2, f.controller.snapshot.choices.size)
+        assertSame(f.controller.snapshot.choices[1].selection, f.selected())
+        assertEquals(1, f.reads)
+        assertNull(f.controller.message)
+    }
+
+    @Test fun readOnlyRowSelectRefusesUnknownNodeAndMissingStateWithoutDownloading() = runTest {
+        val f = Fixture(this)
+        f.controller.refresh(); runCurrent()
+        f.manager.invalidateNodeSelection()
+        f.controller.sync()
+        assertTrue(f.controller.selectByTarget(NodeTarget(0, "gone", "ss")))
+        runCurrent()
+        assertNull(f.selected())
+        assertEquals("节点已失效，请刷新后重新选择。", f.controller.message)
+        assertEquals(1, f.reads)
+        f.manager.unlink(); f.controller.sync()
+        assertEquals(LocalSubscriptionStatus.MISSING, f.controller.snapshot.status)
+        assertFalse(f.controller.selectByTarget(NodeTarget(0, "duplicate", "ss")))
+        assertEquals(1, f.reads)
+    }
+
     @Test fun localRebuildAfterInvalidateRestoresChoicesWithoutDownloading() = runTest {
         val f = Fixture(this)
         f.controller.refresh(); runCurrent(); f.selectSecond()

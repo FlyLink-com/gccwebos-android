@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.*
@@ -467,11 +468,17 @@ private fun ColumnScope.OtherSourceRows(others: List<IndexedValue<ConfigurationI
                         onRename = { onEdit(item, position, false) }, onDelete = { onEdit(item, position, true) })
                 }) else null,
                 modifier = Modifier.testTag("configuration-node-$index-$position")
-                    .clickable(enabled = choosable, role = Role.Button, onClickLabel = "选择此节点") {
-                        val choose = { onChooseNode(item.handle, NodeTarget(position, node.name, node.protocol)) }
-                        // These rows belong to a source that is not selected, so a tap always changes the selection.
-                        if (selectionNeedsUnknownWarning(item.kind, alreadySelected = false)) pendingUnknown = choose else choose()
-                    })
+                    .combinedClickable(enabled = choosable, role = Role.Button, onClickLabel = "选择此节点",
+                        onClick = {
+                            val choose = { onChooseNode(item.handle, NodeTarget(position, node.name, node.protocol)) }
+                            // These rows belong to a source that is not selected, so a tap always changes the selection.
+                            if (selectionNeedsUnknownWarning(item.kind, alreadySelected = false)) pendingUnknown = choose else choose()
+                        },
+                        onLongClickLabel = "选择此节点",
+                        onLongClick = {
+                            val choose = { onChooseNode(item.handle, NodeTarget(position, node.name, node.protocol)) }
+                            if (selectionNeedsUnknownWarning(item.kind, alreadySelected = false)) pendingUnknown = choose else choose()
+                        }))
         }
     }
 }

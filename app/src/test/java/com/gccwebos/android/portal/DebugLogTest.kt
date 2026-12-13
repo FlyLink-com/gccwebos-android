@@ -48,6 +48,12 @@ class DebugLogTest {
         assertTrue(lines.isEmpty())
     }
 
+    @Test fun releaseDiagWritesRedactedEnumMarksEvenWhenDebugLoggingDisabled() {
+        capture(enabled = false)
+        DebugLog.releaseDiag("phase=owner-failed-CONFIG preparation=PROJECT")
+        assertEquals(listOf("GCCDiag" to "phase=owner-failed-CONFIG preparation=PROJECT"), lines)
+    }
+
     @Test fun aWriterFailureNeverEscapes() {
         DebugLog.enabled = true
         DebugLog.writer = { _, _ -> throw IllegalStateException("logcat unavailable") }

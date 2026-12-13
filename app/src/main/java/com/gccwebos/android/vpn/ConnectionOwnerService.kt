@@ -97,7 +97,11 @@ internal class ConnectionOwnerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        if (BuildConfig.DEBUG) PrepTrace.sink = { DebugLog.i("GCCPrep", it) }
+        // Debug logs every mark; release logs only the enum/phase connect-path marks (GCCDiag),
+        // so a formal-package failure names its subclass without any URL/credential/endpoint.
+        // Both go through DebugLog, the only logcat path, which redacts every line first.
+        PrepTrace.sink = if (BuildConfig.DEBUG) ({ line: String -> DebugLog.i("GCCPrep", line) })
+            else ({ line: String -> if (PrepTrace.releaseVisible(line)) DebugLog.releaseDiag(line) })
         repository = connectionRepository(applicationContext)
         permission = ActivityVpnPermission(applicationContext)
         val directory = File(noBackupFilesDir, "connection-preparation")
@@ -157,11 +161,14 @@ internal class ConnectionOwnerService : Service() {
                     synchronized(publication) {
                         if (destroyed || scope.coroutineContext[Job]?.isActive != true ||
                             handoff.state.value != available || coordinator.state.value != state) return@collect
-                        DebugLog.lazy("GCCConnectionEngine") { "phase=owner-" + when (state) {
-                            is ConnectionState.Failed -> "failed-${state.reason}"
+                        // Enum-only owner phase, visible in release too: the failure subclass
+                        // (preparation) is what distinguishes CONFIG sub-stages on a formal package.
+                        DebugLog.releaseDiag("phase=owner-" + when (state) {
+                            is ConnectionState.Failed -> "failed-${state.reason}" +
+                                (state.preparation?.let { " preparation=$it" } ?: "")
                             is ConnectionState.Working -> "working-${state.step}"
                             else -> state.javaClass.simpleName
-                        } }
+                        })
                         controls.value = if (BuildConfig.VPN_ENGINE_PACKAGED && Build.VERSION.SDK_INT >= 30)
                             connectionControls(if (materialClearFailed) ConnectionState.Failed(Failure.CLEANUP_FAILED) else state, ++revision,
                                 preparedNode)
@@ -249,5 +256,7 @@ internal fun connectionControls(state: ConnectionState, revision: Long,
             Failure.SELECTION_REQUIRED, Failure.NO_LINE -> ConnectionFailure.ResourceUnavailable
             Failure.TRAFFIC_FAILED -> ConnectionFailure.NetworkUnavailable
             else -> ConnectionFailure.Other
-        }, canConnect = state.reason != Failure.CLEANUP_FAILED, revision = revision)
+        }, canConnect = state.reason != Failure.CLEANUP_FAILED, revision = revision,
+        // Enum name only (e.g. NETWORK/STALE): the banner subclass, never endpoint/credential text.
+        failureDetail = state.preparation?.name)
 }

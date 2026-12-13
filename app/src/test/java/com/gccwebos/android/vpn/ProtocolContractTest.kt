@@ -138,7 +138,9 @@ class ProtocolContractTest {
         assertEquals("chrome", project(source.replace("    client-fingerprint: \"chrome\"\n", ""))
             .getJSONArray("proxies").getJSONObject(0).getString("client-fingerprint"))
         reject(source.replace("      public-key: \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE\"\n", ""))
-        reject(source.replace("      short-id: \"0123456789abcdef\"\n", ""))
+        // Missing short-id is Mihomo's "" default and providers may omit it; it normalizes to "".
+        assertEquals("", project(source.replace("      short-id: \"0123456789abcdef\"\n", ""))
+            .getJSONArray("proxies").getJSONObject(0).getJSONObject("reality-opts").getString("short-id"))
         reject(source.replace("client-fingerprint: \"chrome\"", "client-fingerprint: \"random\""))
     }
     @Test fun bandwidthHasExplicitBoundedDecimalMbpsAndObfsIsPaired() {

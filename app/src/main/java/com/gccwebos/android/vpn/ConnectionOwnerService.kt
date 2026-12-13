@@ -5,7 +5,6 @@ import android.content.Intent
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
-import android.util.Log
 import com.gccwebos.android.BuildConfig
 import com.gccwebos.android.ConnectionControlState
 import com.gccwebos.android.ConnectionFailure
@@ -24,6 +23,7 @@ import com.gccwebos.android.portal.AtomicPreparedConfigStore
 import com.gccwebos.android.portal.ManualSubscriptionTransport
 import com.gccwebos.android.portal.OneClickConfigGateway
 import com.gccwebos.android.portal.PrepTrace
+import com.gccwebos.android.portal.DebugLog
 import com.gccwebos.android.portal.LiteralConfigAddressPreparer
 import com.gccwebos.android.portal.PortalRepository
 import com.gccwebos.android.portal.PortalFailure
@@ -99,8 +99,9 @@ internal class ConnectionOwnerService : Service() {
         super.onCreate()
         // Debug logs every mark; release logs only the enum/phase connect-path marks (GCCDiag),
         // so a formal-package failure names its subclass without any URL/credential/endpoint.
-        PrepTrace.sink = if (BuildConfig.DEBUG) ({ Log.i("GCCPrep", it) })
-            else ({ line -> if (PrepTrace.releaseVisible(line)) Log.i("GCCDiag", line) })
+        // Both go through DebugLog, the only logcat path, which redacts every line first.
+        PrepTrace.sink = if (BuildConfig.DEBUG) ({ line: String -> DebugLog.i("GCCPrep", line) })
+            else ({ line: String -> if (PrepTrace.releaseVisible(line)) DebugLog.releaseDiag(line) })
         repository = connectionRepository(applicationContext)
         permission = ActivityVpnPermission(applicationContext)
         val directory = File(noBackupFilesDir, "connection-preparation")
@@ -162,7 +163,7 @@ internal class ConnectionOwnerService : Service() {
                             handoff.state.value != available || coordinator.state.value != state) return@collect
                         // Enum-only owner phase, visible in release too: the failure subclass
                         // (preparation) is what distinguishes CONFIG sub-stages on a formal package.
-                        Log.i("GCCDiag", "phase=owner-" + when (state) {
+                        DebugLog.releaseDiag("phase=owner-" + when (state) {
                             is ConnectionState.Failed -> "failed-${state.reason}" +
                                 (state.preparation?.let { " preparation=$it" } ?: "")
                             is ConnectionState.Working -> "working-${state.step}"
@@ -226,7 +227,7 @@ internal class ConnectionOwnerService : Service() {
             try { retirement.await() }
             catch (_: Exception) {
                 // Already unavailable/closed. Never turn a cleanup exception into process death.
-                if (BuildConfig.DEBUG) Log.i("GCCConnectionEngine", "phase=owner-cleanup-unavailable")
+                DebugLog.i("GCCConnectionEngine", "phase=owner-cleanup-unavailable")
             }
             finally { scope.coroutineContext[Job]?.cancel() }
         }

@@ -61,7 +61,8 @@ internal object ReadSummary {
 
     /** One failure as enum/class names only under a fixed [prefix]; the message is never used. */
     fun failureLine(prefix: String, failure: Throwable): String = when (failure) {
-        is com.gccwebos.android.vpn.UnsafeProxyConfiguration -> "$prefix class=UnsafeProxyConfiguration reason=${failure.reason.name}"
+        is com.gccwebos.android.vpn.UnsafeProxyConfiguration -> "$prefix class=UnsafeProxyConfiguration reason=${failure.reason.name}" +
+            if (failure.nodeIndex >= 0) " node=${failure.nodeIndex} protocol=${failure.nodeProtocol}" else ""
         is com.gccwebos.android.core.PreparationRejected -> "$prefix class=PreparationRejected reason=${failure.reason.name}"
         is PortalFailure -> "$prefix class=PortalFailure reason=${failure.reason.name}"
         else -> "$prefix class=${failure.javaClass.simpleName.take(60)}"

@@ -121,7 +121,7 @@ class AndroidAddressLeaseInstrumentedTest {
                 sni: synthetic.fixture.invalid
         """.trimIndent().toByteArray()
         try {
-            try { AndroidConfigAddressPreparer { lookup }.prepare(raw, 0).close(); fail("No A answer must reject preparation") }
+            try { AndroidConfigAddressPreparer(reserveNetwork = { lookup }).prepare(raw, 0).close(); fail("No A answer must reject preparation") }
             catch (failure: PreparationRejected) {
                 assertEquals(PreparationFailure.NETWORK, failure.reason)
                 assertEquals(PreparationFailure.NETWORK.name, failure.message)

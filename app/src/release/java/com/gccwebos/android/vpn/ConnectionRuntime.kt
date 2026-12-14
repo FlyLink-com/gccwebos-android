@@ -4,5 +4,6 @@ import android.content.Context
 import com.gccwebos.android.portal.PortalRepository
 import com.gccwebos.android.portal.productionRepository
 
-internal fun connectionRepository(context: Context): PortalRepository = productionRepository(context)
+internal fun connectionRepository(context: Context, routingModes: RoutingModeSource): PortalRepository =
+    productionRepository(context, routingModes)
 internal fun connectionNetworkProbe(): VpnNetworkProbe = HttpsVpnNetworkProbe()

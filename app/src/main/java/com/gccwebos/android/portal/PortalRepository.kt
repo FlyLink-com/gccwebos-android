@@ -6,6 +6,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import com.gccwebos.android.core.AuthorizedConfig
+import com.gccwebos.android.vpn.RoutingMode
+import com.gccwebos.android.vpn.RoutingModeSource
 import com.gccwebos.android.vpn.SafeProxyConfig
 import com.gccwebos.android.vpn.UnsafeProxyConfiguration
 import org.json.JSONObject
@@ -35,10 +37,11 @@ class PortalRepository(private val transport: PortalTransport, private val store
     nodeChoices: NodeChoiceStore? = null,
     nodeOverrides: NodeOverrideStore? = null,
     authority: LocalSubscriptionAuthority = LocalSubscriptionAuthority.process,
+    routingModes: RoutingModeSource = RoutingModeSource { RoutingMode.Global },
     private val passwordGateway: PasswordGateway = HttpsPasswordGateway()) {
     val localSubscriptions = LocalSubscriptionManager(store, profiles, subscription, policy, now, authority = authority,
         allowHostnamePreparation = allowHostnamePreparation, manualSources = manualSources, externalSource = externalSubscription,
-        nodeChoices = nodeChoices, nodeOverrides = nodeOverrides)
+        nodeChoices = nodeChoices, nodeOverrides = nodeOverrides, routingModes = routingModes)
     private val mutex = Mutex()
     private val generation = AtomicLong()
     private val activationLock = Any()

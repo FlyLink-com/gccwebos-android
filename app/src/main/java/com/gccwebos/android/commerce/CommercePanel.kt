@@ -811,10 +811,14 @@ internal fun MinePanel(account: AccountController, autoLoad: Boolean = true, sta
     onReturnToPlans: (() -> Unit)? = null, telegramOpener: ((String) -> Unit)? = null,
     referralOverride: ReferralController? = null, copyOverride: ((String) -> Unit)? = null,
     recoveryOverride: CommerceRecovery? = null, paymentOpener: ((String) -> Unit)? = null, refreshRequest: Int = 0,
-    onLogin: (() -> Unit)? = null) {
+    onLogin: (() -> Unit)? = null,
+    routingMode: com.gccwebos.android.vpn.RoutingMode = com.gccwebos.android.vpn.RoutingMode.Global,
+    onRoutingModeChange: ((com.gccwebos.android.vpn.RoutingMode) -> Unit)? = null,
+    routingConnected: Boolean = false) {
     if (onLogin != null && !account.authenticated && !account.retainingCommerceSession) {
         // Signed out: no commerce controller exists, so no wallet, ledger or order read can start.
-        MineSignedOutPanel(account, onLogin, autoLoad, telegramOpener, refreshRequest)
+        MineSignedOutPanel(account, onLogin, autoLoad, telegramOpener, refreshRequest,
+            routingMode, onRoutingModeChange, routingConnected)
         return
     }
     val context = LocalContext.current
@@ -837,6 +841,8 @@ internal fun MinePanel(account: AccountController, autoLoad: Boolean = true, sta
             Text("关于与更新", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             com.gccwebos.android.update.UpdatePanel(autoCheck = autoLoad, refreshRequest = refreshRequest)
         }
+    } else if (view == "routing") {
+        com.gccwebos.android.vpn.RoutingModePanel(routingMode, { onRoutingModeChange?.invoke(it) }, routingConnected)
     } else if (view == "security") {
         // Signed in: only 通行密钥 and 绑定身份验证器 (no account-resource detail). Otherwise the login form.
         if (!account.authenticated) com.gccwebos.android.portal.AccountPanel(account, compactLogin = true)
@@ -886,6 +892,8 @@ internal fun MinePanel(account: AccountController, autoLoad: Boolean = true, sta
         SectionCard(Modifier.testTag("mine-functions"), contentPadding = PaddingValues(horizontal = GccSpacing.Medium, vertical = GccSpacing.ExtraSmall), verticalSpacing = 0.dp) {
             MineMenuRow("账户与安全", "mine-security", !account.busy) { view = "security" }
             MineRowDivider()
+            MineMenuRow("路由模式", "mine-routing", subtitle = "全球 / 局域网直连") { view = "routing" }
+            MineRowDivider()
             MineMenuRow("关于与更新", "mine-more", subtitle = mineVersionLabel(com.gccwebos.android.BuildConfig.VERSION_NAME)) { view = "about" }
             if (account.authenticated) {
                 MineRowDivider()
@@ -898,16 +906,27 @@ internal fun MinePanel(account: AccountController, autoLoad: Boolean = true, sta
 /** Same layout as the signed-in Mine page; account data is replaced by login prompts and wallet actions are inert. */
 @Composable
 private fun MineSignedOutPanel(account: AccountController, onLogin: () -> Unit, autoLoad: Boolean,
-    telegramOpener: ((String) -> Unit)?, refreshRequest: Int) {
+    telegramOpener: ((String) -> Unit)?, refreshRequest: Int,
+    routingMode: com.gccwebos.android.vpn.RoutingMode = com.gccwebos.android.vpn.RoutingMode.Global,
+    onRoutingModeChange: ((com.gccwebos.android.vpn.RoutingMode) -> Unit)? = null,
+    routingConnected: Boolean = false) {
     val context = LocalContext.current
     var about by remember { mutableStateOf(false) }
-    androidx.activity.compose.BackHandler(enabled = about) { about = false }
+    var routing by remember { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = about || routing) {
+        about = false; routing = false
+    }
     if (about) {
         TextButton(onClick = { about = false }, modifier = Modifier.heightIn(min = 48.dp).testTag("mine-back")) { Text("‹ 返回我的") }
         SectionCard(Modifier.testTag("mine-about")) {
             Text("关于与更新", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             com.gccwebos.android.update.UpdatePanel(autoCheck = autoLoad, refreshRequest = refreshRequest)
         }
+        return
+    }
+    if (routing) {
+        TextButton(onClick = { routing = false }, modifier = Modifier.heightIn(min = 48.dp).testTag("mine-back")) { Text("‹ 返回我的") }
+        com.gccwebos.android.vpn.RoutingModePanel(routingMode, { onRoutingModeChange?.invoke(it) }, routingConnected)
         return
     }
     val idle = !account.busy && !account.restoring && !account.foregroundCheckPending
@@ -937,6 +956,8 @@ private fun MineSignedOutPanel(account: AccountController, onLogin: () -> Unit, 
         MineGroupLabel("系统与设置", "mine-group-system")
         SectionCard(Modifier.testTag("mine-functions"), contentPadding = PaddingValues(horizontal = GccSpacing.Medium, vertical = GccSpacing.ExtraSmall), verticalSpacing = 0.dp) {
             MineMenuRow("账户与安全", "mine-security", idle, subtitle = "登录后管理账户与安全", onClick = onLogin)
+            MineRowDivider()
+            MineMenuRow("路由模式", "mine-routing", subtitle = "全球 / 局域网直连") { routing = true }
             MineRowDivider()
             MineMenuRow("关于与更新", "mine-more", subtitle = mineVersionLabel(com.gccwebos.android.BuildConfig.VERSION_NAME)) { about = true }
         }

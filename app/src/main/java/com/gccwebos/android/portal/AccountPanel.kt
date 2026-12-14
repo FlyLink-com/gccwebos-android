@@ -96,7 +96,9 @@ internal val productionSubscriptionOrigins = setOf(
 )
 
 /** Source-confirmed origins; constructing a client does not contact production. */
-internal fun productionRepository(context: Context): PortalRepository {
+internal fun productionRepository(context: Context,
+    routingModes: com.gccwebos.android.vpn.RoutingModeSource =
+        com.gccwebos.android.vpn.RoutingModeSource { com.gccwebos.android.vpn.RoutingMode.Global }): PortalRepository {
     val policy = OriginPolicy("https://portal.gccwebos.com", productionSubscriptionOrigins)
     com.gccwebos.android.time.TrustedClock.process.install(com.gccwebos.android.time.PrefsTrustedTimeStore(context))
     return PortalRepository(HttpsPortalTransport(policy), EncryptedDeliveryStore(context), policy, SystemClock::elapsedRealtime,
@@ -104,7 +106,8 @@ internal fun productionRepository(context: Context): PortalRepository {
         sessions = EncryptedSessionStore(context), profiles = EncryptedLocalProfileStore(context),
         allowHostnamePreparation = BuildConfig.CONNECTION_ENDPOINT_HOSTNAME,
         manualSources = EncryptedManualSourceStore(context),
-        nodeChoices = EncryptedNodeChoiceStore(context), nodeOverrides = EncryptedNodeOverrideStore(context))
+        nodeChoices = EncryptedNodeChoiceStore(context), nodeOverrides = EncryptedNodeOverrideStore(context),
+        routingModes = routingModes)
 }
 
 /** Process-local ownership only; identity contains no account label or bearer data. */

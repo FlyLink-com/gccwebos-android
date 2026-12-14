@@ -9,7 +9,7 @@ internal object ConnectionRuntimeOverrides {
     var repositoryFactory: ((Context) -> PortalRepository)? = null
     var networkProbe: VpnNetworkProbe? = null
 }
-internal fun connectionRepository(context: Context): PortalRepository =
-    ConnectionRuntimeOverrides.repositoryFactory?.invoke(context) ?: productionRepository(context)
+internal fun connectionRepository(context: Context, routingModes: RoutingModeSource): PortalRepository =
+    ConnectionRuntimeOverrides.repositoryFactory?.invoke(context) ?: productionRepository(context, routingModes)
 internal fun connectionNetworkProbe(): VpnNetworkProbe =
     ConnectionRuntimeOverrides.networkProbe ?: HttpsVpnNetworkProbe()

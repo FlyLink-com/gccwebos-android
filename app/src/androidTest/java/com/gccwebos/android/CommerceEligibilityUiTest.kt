@@ -109,10 +109,9 @@ class CommerceEligibilityUiTest {
     private fun submitLogin() {
         compose.onNodeWithTag("nav-Profile").performClick()
         compose.onNodeWithTag("mine-go-login").performScrollTo().performClick()
-        compose.waitUntil(5000) { ::account.isInitialized && account.challenge != null && !account.challengeLoading && !account.busy }
+        compose.waitUntil(5000) { ::account.isInitialized && !account.busy }
         compose.onNodeWithTag("login-account").performTextReplacement("eligibility_$owner@example.invalid")
         compose.onNodeWithTag("login-password").performTextReplacement("synthetic-only")
-        compose.onNodeWithTag("login-answer").performTextReplacement("3")
         compose.onNodeWithTag("login-submit").performScrollTo().performClick()
         if (secondFactor) {
             compose.waitUntil(5000) { account.factorReference != null && !account.busy }

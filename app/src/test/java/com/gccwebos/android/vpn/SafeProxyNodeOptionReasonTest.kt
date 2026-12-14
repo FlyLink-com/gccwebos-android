@@ -97,7 +97,7 @@ class SafeProxyNodeOptionReasonTest {
         val vless = extra(artifact("vless"), "client-fingerprint", "chrome")
         val projected = JSONObject(String(SafeProxyConfig.project(vless.toByteArray(), 0), Charsets.UTF_8))
         assertEquals("chrome", projected.getJSONArray("proxies").getJSONObject(0).getString("client-fingerprint"))
-        reject("ProtocolOptions", vless.replace("client-fingerprint: chrome", "client-fingerprint: synthetic-invalid"))
+        reject("ProtocolOptionFingerprint", vless.replace("client-fingerprint: chrome", "client-fingerprint: synthetic-invalid"))
     }
 
     @Test fun missingAndInvalidNamesRemainGenericNodeOptions() {
@@ -115,15 +115,15 @@ class SafeProxyNodeOptionReasonTest {
         reject("TopLevelOptions", artifact() + "\nprofile: {ports: true}")
         val reality = extra(extra(artifact("vless"), "client-fingerprint", "chrome"),
             "reality-opts", "{tfo: false}")
-        reject("ProtocolOptions", reality)
+        reject("ProtocolOptionRealityMissingPublicKey", reality)
     }
 
-    @Test fun acceptedUdpFieldsKeepDefaultsAndInvalidValuesKeepProtocolOptionsReason() {
+    @Test fun acceptedUdpFieldsKeepDefaultsAndInvalidValuesKeepNodeOptionUdpReason() {
         for ((type, default) in listOf("ss" to true, "vless" to false)) {
             val source = artifact(type)
             val normal = JSONObject(String(SafeProxyConfig.project(source.toByteArray(), 0), Charsets.UTF_8))
             assertEquals(default, normal.getJSONArray("proxies").getJSONObject(0).getBoolean("udp"))
-            for (value in listOf("null", "1", "\"false\"")) reject("ProtocolOptions", extra(source, "udp", value))
+            for (value in listOf("null", "1", "\"false\"")) reject("NodeOptionUdp", extra(source, "udp", value))
         }
     }
 
@@ -160,5 +160,30 @@ class SafeProxyNodeOptionReasonTest {
             assertTrue("Diagnostic-only changes must preserve accepted DTO bytes", strict.contentEquals(resolved))
             assertTrue(SafeProxyConfig.validateForPreparation(bytes).single().supported)
         }
+    }
+
+    @Test fun realitySpiderXIsDroppedAndShortIdMayBeOmitted() {
+        val key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE"
+        val base = artifact("vless")
+        for (opts in listOf("{public-key: $key, short-id: \"0123\", spider-x: /}",
+            "{public-key: $key, spider-x: /synthetic-path}",
+            "{public-key: $key}")) {
+            val source = extra(base, "reality-opts", opts)
+            val projected = JSONObject(String(SafeProxyConfig.project(source.toByteArray(), 0), Charsets.UTF_8))
+            val reality = projected.getJSONArray("proxies").getJSONObject(0).getJSONObject("reality-opts")
+            assertEquals(key, reality.getString("public-key"))
+            assertFalse("spider-x never enters the DTO", reality.has("spider-x"))
+            assertTrue(SafeProxyConfig.validateForPreparation(source.toByteArray()).single().supported)
+        }
+        val omitted = extra(base, "reality-opts", "{public-key: $key, spider-x: /}")
+        val reality = JSONObject(String(SafeProxyConfig.project(omitted.toByteArray(), 0), Charsets.UTF_8))
+            .getJSONArray("proxies").getJSONObject(0).getJSONObject("reality-opts")
+        assertEquals("", reality.getString("short-id"))
+        reject("ProtocolOptionRealityExtraKeys",
+            extra(base, "reality-opts", "{public-key: $key, short-id: \"0123\", synthetic-unknown: true}"))
+        reject("ProtocolOptionRealitySpiderX",
+            extra(base, "reality-opts", "{public-key: $key, spider-x: \"has space\"}"))
+        reject("ProtocolOptionRealityMissingPublicKey",
+            extra(base, "reality-opts", "{short-id: \"0123\", spider-x: /}"))
     }
 }

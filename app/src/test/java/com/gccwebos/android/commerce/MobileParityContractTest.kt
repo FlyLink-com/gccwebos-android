@@ -78,6 +78,8 @@ class MobileParityContractTest {
         assertEquals(listOf("Synthetic accepted", "Synthetic unsupported"), nodes.map { it.name })
         assertTrue(nodes[0].supported); assertFalse(nodes[1].supported)
         assertFalse(nodes.toString().contains("synthetic-private")); assertFalse(nodes.toString().contains("192.0.2.10"))
-        assertThrows(IllegalArgumentException::class.java) { SafeProxyConfig.project(yaml, 0) }
+        // The unsupported vmess entry is excluded; the supported node projects.
+        assertTrue(SafeProxyConfig.project(yaml, 0).isNotEmpty())
+        assertThrows(IllegalArgumentException::class.java) { SafeProxyConfig.project(yaml, 1) }
     }
 }

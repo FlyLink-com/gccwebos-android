@@ -15,7 +15,8 @@ import org.snakeyaml.engine.v2.events.NodeEvent
 import org.snakeyaml.engine.v2.events.ScalarEvent
 import org.snakeyaml.engine.v2.schema.JsonSchema
 
-class UnsafeProxyConfiguration(val reason: SafeProxyConfig.RejectionReason = SafeProxyConfig.RejectionReason.InputSyntax) :
+class UnsafeProxyConfiguration(val reason: SafeProxyConfig.RejectionReason = SafeProxyConfig.RejectionReason.InputSyntax,
+    val nodeIndex: Int = -1, val nodeProtocol: String = "") :
     IllegalArgumentException("Unsupported or unsafe proxy configuration")
 
 /** Versioned offline schema projection, never arbitrary YAML or options passed to the engine.
@@ -29,7 +30,16 @@ object SafeProxyConfig {
         NodeOptionHopInterval, NodeOptionBbrProfile, NodeOptionToken, NodeOptionDisableSni,
         NodeOptionReduceRtt, NodeOptionRequestTimeout, NodeOptionHeartbeatInterval,
         NodeOptionMaxUdpRelayPacketSize, NodeOptionFastOpen, NodeOptionMaxOpenStreams,
-        Endpoint, EndpointHostname, Port, ProtocolOptions, Selection
+        Endpoint, EndpointHostname, Port, ProtocolOptions, Selection,
+        // ProtocolOptions subclasses: which fixed check rejected the node. Values are never logged.
+        ProtocolOptionTls, ProtocolOptionEncryption, ProtocolOptionNetwork, ProtocolOptionUuid,
+        ProtocolOptionServername, ProtocolOptionFingerprint, ProtocolOptionFlow,
+        ProtocolOptionPacketEncoding, ProtocolOptionReality, ProtocolOptionSkipCertVerify,
+        ProtocolOptionCipher, ProtocolOptionPassword, ProtocolOptionSni, ProtocolOptionAlpn,
+        ProtocolOptionBandwidth, ProtocolOptionObfs, ProtocolOptionCongestion,
+        ProtocolOptionUdpRelayMode,
+        ProtocolOptionRealityKeys, ProtocolOptionRealityPublicKey, ProtocolOptionRealityShortId,
+        ProtocolOptionRealityExtraKeys, ProtocolOptionRealityMissingPublicKey, ProtocolOptionRealitySpiderX
     }
     const val MAX_BYTES = 64 * 1024
     const val SCHEMA_VERSION = 1
@@ -69,6 +79,7 @@ object SafeProxyConfig {
     private val bbrProfiles = setOf("conservative", "standard", "aggressive")
     private val ciphers = setOf("aes-128-gcm", "aes-192-gcm", "aes-256-gcm", "chacha20-ietf-poly1305")
     private val fingerprints = setOf("chrome", "firefox", "safari", "ios", "edge")
+    private val supportedTypes = setOf("ss", "vless", "hysteria2", "tuic")
     private val uuidPattern = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
     /** Display-only metadata; names/indexes are never stable authorization or connection IDs.
@@ -85,24 +96,25 @@ object SafeProxyConfig {
     }
     /** Returns the original endpoint only after every node has passed preparation validation. */
     fun selectedEndpoint(yaml: ByteArray, selectedIndex: Int): String = classified(RejectionReason.InputSyntax) {
-        string(selected(preparation(yaml).proxies, selectedIndex), "server", RejectionReason.Endpoint)
+        string(selected(preparation(yaml), selectedIndex), "server", RejectionReason.Endpoint)
     }
     /** Worker-only metadata, never credentials, UI details, a resolved address or connection authority. */
-    internal class ProbeEndpoint internal constructor(val endpoint: String, val port: Int, val protocol: String,
-        val obfuscated: Boolean) {
+    internal class ProbeEndpoint internal constructor(val index: Int, val endpoint: String, val port: Int,
+        val protocol: String, val obfuscated: Boolean) {
         override fun toString() = "ProbeEndpoint(<redacted>)"
     }
     /** Validate every node before extracting any target; no display-only or partial-list fallback. */
     internal fun probeEndpoints(yaml: ByteArray): List<ProbeEndpoint> = classified(RejectionReason.InputSyntax) {
-        preparation(yaml).proxies.map { proxy ->
+        preparation(yaml).let { prep -> prep.summaries.filter { !it.info }.map { it to prep.proxies[it.index] } }
+            .map { (summary, proxy) ->
             val protocol = string(proxy, "type", RejectionReason.Protocol)
-            ProbeEndpoint(string(proxy, "server", RejectionReason.Endpoint), proxy["port"] as Int, protocol,
-                protocol == "hysteria2" && "obfs" in proxy)
+            ProbeEndpoint(summary.index, string(proxy, "server", RejectionReason.Endpoint), proxy["port"] as Int,
+                protocol, protocol == "hysteria2" && "obfs" in proxy)
         }
     }
     /** Only the selected endpoint is replaced; this validates the address, not its resolution or lease. */
     fun projectResolved(yaml: ByteArray, selectedIndex: Int, ipv4: String): ByteArray = classified(RejectionReason.InputSyntax) {
-        val proxy = selected(preparation(yaml).proxies, selectedIndex)
+        val proxy = selected(preparation(yaml), selectedIndex)
         this.ipv4(ipv4)
         projection(node(proxy, allowHostname = true).put("server", ipv4))
     }
@@ -110,13 +122,23 @@ object SafeProxyConfig {
      * name and the normalized engine DTO, so key order, whitespace and other nodes never change it.
      * Keys contain credential material in digested form only; never log, persist or display them. */
     internal fun selectionKeys(yaml: ByteArray): List<String> = classified(RejectionReason.InputSyntax) {
-        input(yaml).map { p ->
-            val digest = MessageDigest.getInstance("SHA-256")
-            digest.update(string(p, "name", RejectionReason.NodeOptions).toByteArray(Charsets.UTF_8))
-            digest.update(0)
-            digest.update(canonical(node(p, allowHostname = true)).toByteArray(Charsets.UTF_8))
-            val bytes = digest.digest()
-            try { Base64.getEncoder().encodeToString(bytes) } finally { bytes.fill(0) }
+        // Aligned with validateForPreparation summaries: unsupported protocol
+        // types are excluded; a supported node with invalid options rejects.
+        input(yaml).mapIndexedNotNull { index, p ->
+            val metadata = summary(index, p)
+            if (!metadata.info && metadata.protocol !in supportedTypes) return@mapIndexedNotNull null
+            try {
+                val digest = MessageDigest.getInstance("SHA-256")
+                digest.update(string(p, "name", RejectionReason.NodeOptions).toByteArray(Charsets.UTF_8))
+                digest.update(0)
+                digest.update(canonical(node(p, allowHostname = true)).toByteArray(Charsets.UTF_8))
+                val bytes = digest.digest()
+                try { Base64.getEncoder().encodeToString(bytes) } finally { bytes.fill(0) }
+            } catch (failure: Exception) {
+                // A malformed provider notice is never selectable and must not
+                // zero the supported list; supported nodes still reject whole.
+                if (metadata.info) "" else throw failure
+            }
         }
     }
     private fun canonical(value: Any?): String = when (value) {
@@ -135,24 +157,40 @@ object SafeProxyConfig {
     fun project(yaml: ByteArray, selectedIndex: Int): ByteArray = try {
         val proxies = input(yaml)
         classified(RejectionReason.Selection) { require(selectedIndex in proxies.indices) }
-        // Validate ALL nodes. An unsupported mixed node must never disappear silently.
-        val safe = proxies.map(::node)
-        projection(safe[selectedIndex])
+        // Unsupported protocol types and provider notices are excluded and
+        // never projected; every supported sibling keeps legacy strict
+        // validation (including literal-endpoint admission) whole.
+        proxies.forEachIndexed { index, proxy ->
+            val metadata = summary(index, proxy)
+            if (!metadata.info && metadata.protocol in supportedTypes) node(proxy)
+        }
+        projection(node(proxies[selectedIndex]))
     } catch (failure: UnsafeProxyConfiguration) { throw failure }
       catch (_: Exception) { throw UnsafeProxyConfiguration() }
     private class Preparation(val proxies: List<Map<*, *>>, val summaries: List<NodeSummary>)
     private fun preparation(yaml: ByteArray): Preparation {
         val proxies = input(yaml)
-        val summaries = proxies.mapIndexed { index, proxy ->
+        // Unsupported protocol types are excluded, never projected to the
+        // engine; supported nodes with invalid options still reject whole.
+        val summaries = proxies.mapIndexedNotNull { index, proxy ->
             val metadata = summary(index, proxy)
-            node(proxy, allowHostname = true) // Every node is validated; no display-only fallback.
-            metadata
+            when {
+                metadata.info -> metadata
+                metadata.protocol !in supportedTypes -> null
+                else -> { try { node(proxy, allowHostname = true) } catch (failure: UnsafeProxyConfiguration) {
+                    throw UnsafeProxyConfiguration(failure.reason, index, metadata.protocol) }; metadata }
+            }
         }
+        require(summaries.any { !it.info })
         return Preparation(proxies, summaries)
     }
-    private fun selected(proxies: List<Map<*, *>>, index: Int): Map<*, *> = classified(RejectionReason.Selection) {
-        require(index in proxies.indices)
-        proxies[index]
+    private fun selected(prep: Preparation, index: Int): Map<*, *> {
+        if (index !in prep.proxies.indices) throw UnsafeProxyConfiguration(RejectionReason.Selection)
+        // Excluded entries (unsupported type or provider notice) can never be
+        // selected for preparation, even by their original index.
+        if (prep.summaries.none { it.index == index && !it.info })
+            throw UnsafeProxyConfiguration(RejectionReason.Protocol)
+        return prep.proxies[index]
     }
     private fun summary(index: Int, p: Map<*, *>): NodeSummary {
         val name = string(p, "name", RejectionReason.NodeOptions)
@@ -226,65 +264,80 @@ object SafeProxyConfig {
         val out = JSONObject().put("name", "GCC_SELECTED_PROXY").put("type", type).put("server", server).put("port", port)
         when (type) {
             "ss" -> {
-                require(p["cipher"] in ciphers)
-                out.put("cipher", p["cipher"]).put("password", secret(p, "password")).put("udp", boolean(p, "udp", true))
+                classified(RejectionReason.ProtocolOptionCipher) { require(p["cipher"] in ciphers) }
+                out.put("cipher", p["cipher"]).put("password", secret(p, "password", RejectionReason.ProtocolOptionPassword)).put("udp", boolean(p, "udp", true, RejectionReason.NodeOptionUdp))
             }
             "vless" -> {
-                require(p["tls"] == true)
+                classified(RejectionReason.ProtocolOptionTls) { require(p["tls"] == true) }
                 // Pinned Mihomo transport/vless/encryption.NewClient treats only "" and "none"
                 // as the omitted default. Normalize those strings out; never ignore a new mode.
-                if ("encryption" in p) require(string(p, "encryption") in setOf("", "none"))
+                if ("encryption" in p) classified(RejectionReason.ProtocolOptionEncryption) { require(string(p, "encryption", RejectionReason.ProtocolOptionEncryption) in setOf("", "none")) }
                 // Missing network is Mihomo's TCP default, explicitly normalized in the DTO.
-                require("network" !in p || p["network"] == "tcp")
+                classified(RejectionReason.ProtocolOptionNetwork) { require("network" !in p || p["network"] == "tcp") }
                 out.put("uuid", uuid(p)).put("tls", true).put("network", "tcp")
-                    .put("servername", dnsName(p, "servername")).put("udp", boolean(p, "udp", false))
-                if ("client-fingerprint" in p) { require(p["client-fingerprint"] in fingerprints); out.put("client-fingerprint", p["client-fingerprint"]) }
-                if ("flow" in p) { require(p["flow"] == "xtls-rprx-vision"); out.put("flow", p["flow"]) }
+                    .put("servername", if ("servername" in p) dnsName(p, "servername", RejectionReason.ProtocolOptionServername) else server)
+                    .put("udp", boolean(p, "udp", false, RejectionReason.NodeOptionUdp))
+                if ("client-fingerprint" in p) { classified(RejectionReason.ProtocolOptionFingerprint) { require(p["client-fingerprint"] in fingerprints) }; out.put("client-fingerprint", p["client-fingerprint"]) }
+                else if ("reality-opts" in p) out.put("client-fingerprint", "chrome")
+                if ("flow" in p) { classified(RejectionReason.ProtocolOptionFlow) { require(p["flow"] == "xtls-rprx-vision") }; out.put("flow", p["flow"]) }
                 if ("packet-encoding" in p) {
-                    require(out.getBoolean("udp") && p["packet-encoding"] in setOf("xudp", "packetaddr"))
+                    classified(RejectionReason.ProtocolOptionPacketEncoding) { require(out.getBoolean("udp") && p["packet-encoding"] in setOf("xudp", "packetaddr")) }
                     out.put("packet-encoding", p["packet-encoding"])
                 }
                 if ("reality-opts" in p) {
-                    require("client-fingerprint" in p)
-                    val r = p["reality-opts"] as? Map<*, *> ?: throw UnsafeProxyConfiguration(RejectionReason.ProtocolOptions)
-                    require(r.keys == setOf("public-key", "short-id"))
-                    val key = string(r, "public-key")
-                    require(key.matches(Regex("[A-Za-z0-9_-]{43}")))
-                    val bytes = Base64.getUrlDecoder().decode(key)
-                    require(bytes.size == 32 && Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) == key)
-                    val short = string(r, "short-id"); require(short.length % 2 == 0 && short.matches(Regex("[0-9a-fA-F]{0,16}")))
+                    val r = p["reality-opts"] as? Map<*, *> ?: throw UnsafeProxyConfiguration(RejectionReason.ProtocolOptionRealityKeys)
+                    // Providers commonly emit spider-x and may omit short-id (Mihomo default "").
+                    // spider-x only steers REALITY spidering; the pinned DTO has no field for it,
+                    // so validate its shape and drop it rather than rejecting the whole subscription.
+                    if ("public-key" !in r.keys)
+                        throw UnsafeProxyConfiguration(RejectionReason.ProtocolOptionRealityMissingPublicKey)
+                    if (r.keys.any { it != "public-key" && it != "short-id" && it != "spider-x" })
+                        throw UnsafeProxyConfiguration(RejectionReason.ProtocolOptionRealityExtraKeys)
+                    if ("spider-x" in r) {
+                        val spider = string(r, "spider-x", RejectionReason.ProtocolOptionRealitySpiderX)
+                        classified(RejectionReason.ProtocolOptionRealitySpiderX) {
+                            require(spider.length in 1..256 && spider.all { it.code in 33..126 }) }
+                    }
+                    val key = string(r, "public-key", RejectionReason.ProtocolOptionRealityPublicKey)
+                    classified(RejectionReason.ProtocolOptionRealityPublicKey) { require(key.matches(Regex("[A-Za-z0-9_-]{43}"))) }
+                    val bytes = classified(RejectionReason.ProtocolOptionRealityPublicKey) { Base64.getUrlDecoder().decode(key) }
+                    classified(RejectionReason.ProtocolOptionRealityPublicKey) { require(bytes.size == 32 && Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) == key) }
+                    val short = if ("short-id" in r) string(r, "short-id", RejectionReason.ProtocolOptionRealityShortId) else ""
+                    classified(RejectionReason.ProtocolOptionRealityShortId) { require(short.length % 2 == 0 && short.matches(Regex("[0-9a-fA-F]{0,16}"))) }
                     out.put("reality-opts", JSONObject().put("public-key", key).put("short-id", short))
                 }
                 tls(p, out)
             }
             "hysteria2", "tuic" -> {
-                out.put("password", secret(p, "password")).put("sni", dnsName(p, "sni"))
+                out.put("password", secret(p, "password", RejectionReason.ProtocolOptionPassword))
+                    .put("sni", if ("sni" in p) dnsName(p, "sni", RejectionReason.ProtocolOptionSni) else server)
                 tls(p, out); alpn(p, out)
                 if ("bbr-profile" in p) {
-                    val profile = string(p, "bbr-profile")
-                    require(profile in bbrProfiles)
+                    val profile = string(p, "bbr-profile", RejectionReason.NodeOptionBbrProfile)
+                    classified(RejectionReason.NodeOptionBbrProfile) { require(profile in bbrProfiles) }
                     out.put("bbr-profile", profile)
                 }
                 if (type == "hysteria2") {
                     for (key in listOf("up", "down")) if (key in p) {
-                        val bandwidth = string(p, key)
-                        require(bandwidth.matches(Regex("[1-9][0-9]{0,4}( Mbps)?")))
-                        val mbps = bandwidth.substringBefore(' ').toInt(); require(mbps in 1..10000)
+                        val bandwidth = string(p, key, RejectionReason.ProtocolOptionBandwidth)
+                        classified(RejectionReason.ProtocolOptionBandwidth) { require(bandwidth.matches(Regex("[1-9][0-9]{0,4}( Mbps)?"))) }
+                        val mbps = bandwidth.substringBefore(' ').toInt()
+                        classified(RejectionReason.ProtocolOptionBandwidth) { require(mbps in 1..10000) }
                         out.put(key, "$mbps Mbps")
                     }
-                    require(("obfs" in p) == ("obfs-password" in p))
-                    if ("obfs" in p) { require(p["obfs"] == "salamander"); out.put("obfs", "salamander").put("obfs-password", secret(p, "obfs-password")) }
+                    classified(RejectionReason.ProtocolOptionObfs) { require(("obfs" in p) == ("obfs-password" in p)) }
+                    if ("obfs" in p) { classified(RejectionReason.ProtocolOptionObfs) { require(p["obfs"] == "salamander") }; out.put("obfs", "salamander").put("obfs-password", secret(p, "obfs-password", RejectionReason.ProtocolOptionObfs)) }
                 } else {
                     out.put("uuid", uuid(p))
                     validateTuicDefaults(p)
                     // Bounded compatibility in milliseconds only; the pinned TUIC v5 core does not consume this field.
                     if ("request-timeout" in p) {
                         val timeout = p["request-timeout"]
-                        require(timeout is Int && timeout in 0..30000)
+                        classified(RejectionReason.NodeOptionRequestTimeout) { require(timeout is Int && timeout in 0..30000) }
                         out.put("request-timeout", timeout)
                     }
-                    if ("congestion-controller" in p) { require(p["congestion-controller"] in setOf("cubic", "new_reno", "bbr")); out.put("congestion-controller", p["congestion-controller"]) }
-                    if ("udp-relay-mode" in p) { require(p["udp-relay-mode"] in setOf("native", "quic")); out.put("udp-relay-mode", p["udp-relay-mode"]) }
+                    if ("congestion-controller" in p) { classified(RejectionReason.ProtocolOptionCongestion) { require(p["congestion-controller"] in setOf("cubic", "new_reno", "bbr")) }; out.put("congestion-controller", p["congestion-controller"]) }
+                    if ("udp-relay-mode" in p) { classified(RejectionReason.ProtocolOptionUdpRelayMode) { require(p["udp-relay-mode"] in setOf("native", "quic")) }; out.put("udp-relay-mode", p["udp-relay-mode"]) }
                 }
             }
         }
@@ -329,17 +382,22 @@ object SafeProxyConfig {
     }
     private fun string(map: Map<*, *>, key: String, reason: RejectionReason = RejectionReason.ProtocolOptions) =
         map[key] as? String ?: throw UnsafeProxyConfiguration(reason)
-    private fun boolean(map: Map<*, *>, key: String, default: Boolean): Boolean =
-        if (key !in map) default else map[key] as? Boolean ?: throw UnsafeProxyConfiguration(RejectionReason.ProtocolOptions)
-    private fun secret(map: Map<*, *>, key: String) = string(map, key).also {
-        require(it.toByteArray(Charsets.UTF_8).size in 1..1024 && '\u0000' !in it)
+    private fun boolean(map: Map<*, *>, key: String, default: Boolean,
+        reason: RejectionReason = RejectionReason.ProtocolOptions): Boolean =
+        if (key !in map) default else map[key] as? Boolean ?: throw UnsafeProxyConfiguration(reason)
+    private fun secret(map: Map<*, *>, key: String, reason: RejectionReason = RejectionReason.ProtocolOptions) =
+        string(map, key, reason).also {
+            classified(reason) { require(it.toByteArray(Charsets.UTF_8).size in 1..1024 && '\u0000' !in it) }
+        }
+    private fun uuid(map: Map<*, *>) = string(map, "uuid", RejectionReason.ProtocolOptionUuid).also {
+        classified(RejectionReason.ProtocolOptionUuid) {
+            require(it.matches(uuidPattern) && it.replace("-", "").any { c -> c != '0' }) }
     }
-    private fun uuid(map: Map<*, *>) = string(map, "uuid").also {
-        require(it.matches(uuidPattern) && it.replace("-", "").any { c -> c != '0' })
-    }
-    private fun dnsName(map: Map<*, *>, key: String) = string(map, key).also { name ->
-        require(name.length in 1..253 && name.split('.').all { it.length in 1..63 && it.matches(Regex("[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")) })
-    }
+    private fun dnsName(map: Map<*, *>, key: String, reason: RejectionReason = RejectionReason.ProtocolOptions) =
+        string(map, key, reason).also { name ->
+            classified(reason) { require(name.length in 1..253 && name.split('.').all {
+                it.length in 1..63 && it.matches(Regex("[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")) }) }
+        }
     /** Categorizes rejected endpoint syntax without resolving or admitting it. */
     private fun endpointHostname(server: String): Boolean {
         if (server.length !in 1..253 || server.none { it in 'A'..'Z' || it in 'a'..'z' }) return false
@@ -355,13 +413,15 @@ object SafeProxyConfig {
         require(server != "0.0.0.0" && octets[0].toInt() !in 224..239)
     }
     private fun tls(p: Map<*, *>, out: JSONObject) {
-        require("skip-cert-verify" !in p || p["skip-cert-verify"] == false)
+        classified(RejectionReason.ProtocolOptionSkipCertVerify) {
+            require("skip-cert-verify" !in p || p["skip-cert-verify"] == false) }
         out.put("skip-cert-verify", false)
     }
     private fun alpn(p: Map<*, *>, out: JSONObject) {
         if ("alpn" !in p) return
-        val list = p["alpn"] as? List<*> ?: throw UnsafeProxyConfiguration(RejectionReason.ProtocolOptions)
-        require(list.size in 1..4 && list.toSet().size == list.size && list.all { it is String && it.length in 1..32 && it.all { ch -> ch.code in 33..126 } })
+        val list = p["alpn"] as? List<*> ?: throw UnsafeProxyConfiguration(RejectionReason.ProtocolOptionAlpn)
+        classified(RejectionReason.ProtocolOptionAlpn) { require(list.size in 1..4 && list.toSet().size == list.size &&
+            list.all { it is String && it.length in 1..32 && it.all { ch -> ch.code in 33..126 } }) }
         out.put("alpn", JSONArray(list))
     }
 }

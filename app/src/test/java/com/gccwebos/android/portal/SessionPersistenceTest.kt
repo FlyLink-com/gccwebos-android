@@ -43,8 +43,30 @@ class SessionPersistenceTest {
     }
     @Test fun rebootStillUsesWallTtlAndNeverExtendsNativeTtl() {
         assertEquals(1740000, saved.restore(at.plusSeconds(60), 1)!!.lifetimeMillis)
-        val long = Session(Secret("native"), "a", at.plusSeconds(604800), 604800000, 0)
-        assertEquals(1800000, SavedSession.capture(long, at, 0).remainingMillis)
+        // A 7-day session is kept in full; only beyond the 30-day refresh
+        // validity is the persisted lifetime capped.
+        val sevenDaysMillis = 7L * 24 * 60 * 60 * 1000
+        val long = Session(Secret("native"), "a", at.plusSeconds(sevenDaysMillis / 1000), sevenDaysMillis, 0)
+        assertEquals(sevenDaysMillis, SavedSession.capture(long, at, 0).remainingMillis)
+        val overlongMillis = SavedSession.MAX_NATIVE_SESSION_MILLIS + sevenDaysMillis
+        val overlong = Session(Secret("native"), "a", at.plusSeconds(overlongMillis / 1000), overlongMillis, 0)
+        assertEquals(SavedSession.MAX_NATIVE_SESSION_MILLIS, SavedSession.capture(overlong, at, 0).remainingMillis)
+        assertEquals(30L * 24 * 60 * 60 * 1000, SavedSession.MAX_NATIVE_SESSION_MILLIS)
+    }
+    @Test fun processDeathAndRebootDaysLaterStillRestoresWithinRefreshValidity() {
+        // Saved after a day of uptime, then the process dies / device reboots:
+        // the elapsed clock resets near zero while wall time advances days.
+        val validityMillis = SavedSession.MAX_NATIVE_SESSION_MILLIS
+        val uptimeMillis = 24L * 60 * 60 * 1000
+        val session = Session(Secret("native_synthetic"), "fixture@example.invalid",
+            at.plusSeconds(validityMillis / 1000), validityMillis, uptimeMillis)
+        val persisted = SavedSession.capture(session, at, uptimeMillis)
+        val threeDaysSeconds = 3L * 24 * 60 * 60
+        val restored = persisted.restore(at.plusSeconds(threeDaysSeconds), 5000)
+        assertNotNull(restored)
+        assertEquals(validityMillis - threeDaysSeconds * 1000, restored!!.lifetimeMillis)
+        // Past the 30-day refresh validity it no longer restores.
+        assertNull(persisted.restore(at.plusSeconds(validityMillis / 1000), 5000))
     }
     @Test fun serverRevocationClearsSavedTokenAndDoesNotExposeSession() = runTest {
         val sessions = MemorySessionStore().apply { save(saved) }

@@ -22,7 +22,7 @@ class SafeProxyBbrProfileTest {
     }
     private fun withProfile(source: String, value: String) = source + "\n    bbr-profile: $value"
     private fun proxy(bytes: ByteArray) = JSONObject(String(bytes, Charsets.UTF_8)).getJSONArray("proxies").getJSONObject(0)
-    private fun rejected(source: String, reason: String = "ProtocolOptions") {
+    private fun rejected(source: String, reason: String = "NodeOptionBbrProfile") {
         val failure = assertThrows(UnsafeProxyConfiguration::class.java) { SafeProxyConfig.project(source.toByteArray(), 0) }
         assertEquals(reason, failure.reason.name)
         assertEquals("Unsupported or unsafe proxy configuration", failure.message)
@@ -93,7 +93,7 @@ class SafeProxyBbrProfileTest {
             { SafeProxyConfig.validateForPreparation(bytes) }, { SafeProxyConfig.selectedEndpoint(bytes, 0) },
             { SafeProxyConfig.projectResolved(bytes, 0, "203.0.113.10") })) {
             val failure = assertThrows(UnsafeProxyConfiguration::class.java) { action() }
-            assertEquals("ProtocolOptions", failure.reason.name)
+            assertEquals("NodeOptionBbrProfile", failure.reason.name)
             assertNull(failure.cause)
         }
         assertTrue(SafeProxyConfig.inspect(bytes)[0].supported)
@@ -107,7 +107,7 @@ class SafeProxyBbrProfileTest {
             rejected(source + "\n    fingerprint: synthetic-only", "NodeOptionFingerprint")
             rejected(source + "\n    ports: 443", "NodeOptionPorts")
             rejected(source + "\n    token: synthetic-only", "NodeOptionToken")
-            rejected(source + "\n    skip-cert-verify: true")
+            rejected(source + "\n    skip-cert-verify: true", "ProtocolOptionSkipCertVerify")
         }
     }
 }

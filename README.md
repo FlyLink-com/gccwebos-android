@@ -74,7 +74,7 @@ flowchart TB
     VPN["ProductionVpnService<br/>Android VpnService · TUN"]
     JNI["JNI Bridge"]
     CORE["Mihomo Native Core<br/>Go"]
-    
+
     UI --> OWNER
     OWNER <--> API
     OWNER <--> STORE

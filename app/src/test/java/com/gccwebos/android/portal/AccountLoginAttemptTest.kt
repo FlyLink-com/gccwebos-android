@@ -134,7 +134,7 @@ class AccountLoginAttemptTest {
         assertNull(state.challenge)
     }
 
-    @Test fun failedAttemptRequiresExplicitFreshQuestionWithoutAutomaticReplay() = runTest {
+    @Test fun failedAttemptCanRetryWithoutFreshQuestionOrAutomaticReplay() = runTest {
         for (reason in listOf(PortalFailure.Reason.LOGIN_FAILED, PortalFailure.Reason.NETWORK,
             PortalFailure.Reason.RATE_LIMITED, PortalFailure.Reason.PROTOCOL, PortalFailure.Reason.UNAVAILABLE)) {
             val paths = mutableListOf<String>()
@@ -158,16 +158,12 @@ class AccountLoginAttemptTest {
             assertFalse(state.authenticated)
             assertNull(state.challenge)
             assertNotNull(state.error)
+            // Formal login needs no fresh question: an explicit retry
+            // submits directly, with no automatic replay in between.
             state.password = "next-offline-password"
-            state.answer = "4"
             state.login()
             runCurrent()
-            assertEquals(listOf("/api/portal/password/session"), paths)
-            state.challenge()
-            runCurrent()
-            assertEquals(listOf("/api/portal/password/session", "/api/portal/human-challenges"), paths)
-            assertEquals("fresh-question", state.challenge?.reference)
-            assertEquals("2 + 2", state.challenge?.prompt)
+            assertEquals(listOf("/api/portal/password/session", "/api/portal/password/session"), paths)
         }
     }
 

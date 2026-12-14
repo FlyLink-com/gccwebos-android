@@ -684,10 +684,14 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
         var targetSource: ManualSourceRecord? = null
         var staged: ManualSourceRecord? = null
         try {
-            require(owned.size in 1..SafeProxyConfig.MAX_BYTES)
-            val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(owned)).toString().trim()
-            require(text.isNotEmpty() && '\u0000' !in text)
+            if (owned.isEmpty()) throw ManualImportInputRejected(ManualImportInputRejected.Reason.EMPTY)
+            if (owned.size > SafeProxyConfig.MAX_BYTES) throw ManualImportInputRejected(ManualImportInputRejected.Reason.TOO_LARGE)
+            val text = try {
+                Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(owned)).toString().trim()
+            } catch (_: java.nio.charset.CharacterCodingException) { throw ManualImportInputRejected(ManualImportInputRejected.Reason.ENCODING) }
+            if (text.isEmpty()) throw ManualImportInputRejected(ManualImportInputRejected.Reason.EMPTY)
+            if ('\u0000' in text) throw ManualImportInputRejected(ManualImportInputRejected.Reason.ENCODING)
             var replacementActive = false
             if (replacement != null) synchronized(lock) { readLibrary().use { library ->
                 requireLibraryHandle(replacement, library)
@@ -953,12 +957,12 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
     /** One cache read per batch; no refresh, selection, epoch change or connection admission. */
     internal fun captureNodeProbeTargets(): List<NodeProbeTarget> = synchronized(lock) {
         withNodeProbeArtifact { raw, choices ->
-            val endpoints = SafeProxyConfig.probeEndpoints(raw)
-            if (endpoints.size != choices.size || endpoints.indices.any { endpoints[it].protocol != choices[it].protocol })
-                return@withNodeProbeArtifact emptyList()
-            choices.mapIndexedNotNull { index, choice ->
+            val endpoints = SafeProxyConfig.probeEndpoints(raw).associateBy { it.index }
+            choices.mapIndexedNotNull { position, choice ->
                 if (choice.info) return@mapIndexedNotNull null // Provider notices are never measured or auto-picked.
-                val endpoint = endpoints[index]
+                val originalIndex = authority.choiceBase.getOrNull(position)?.index ?: return@mapIndexedNotNull null
+                val endpoint = endpoints[originalIndex] ?: return@mapIndexedNotNull null
+                if (endpoint.protocol != choice.protocol) return@mapIndexedNotNull null
                 NodeProbeTarget(choice.selection, endpoint.endpoint, endpoint.protocol, endpoint.port, probeTransport(endpoint))
             }
         } ?: emptyList()
@@ -979,15 +983,14 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
                         try {
                             val parse = libraryParse(raw)
                             if (parse.unsupported || parse.nodes.size > MaxLibraryProbeNodesPerSource) return
-                            val endpoints = SafeProxyConfig.probeEndpoints(raw)
-                            if (endpoints.size != parse.nodes.size) return
+                            val endpoints = SafeProxyConfig.probeEndpoints(raw).associateBy { it.index }
                             val key = contentKey(raw)
                             val deleted = hiddenPositions(parse.nodes, parse.keys, hidden)
-                            parse.nodes.forEachIndexed { index, node ->
-                                if (node.info || index in deleted) return@forEachIndexed
-                                val endpoint = endpoints[index]
+                            parse.nodes.forEachIndexed { position, node ->
+                                if (node.info || position in deleted) return@forEachIndexed
+                                val endpoint = endpoints[node.index] ?: return@forEachIndexed
                                 if (endpoint.protocol != node.protocol) return@forEachIndexed
-                                out += LibraryProbeTarget(sourceId, index, key, endpoint.endpoint, endpoint.protocol,
+                                out += LibraryProbeTarget(sourceId, position, key, endpoint.endpoint, endpoint.protocol,
                                     endpoint.port, probeTransport(endpoint))
                             }
                         } catch (cancel: CancellationException) { throw cancel }
@@ -1031,9 +1034,11 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
     internal fun isCurrentNodeProbeTarget(target: NodeProbeTarget): Boolean = synchronized(lock) {
         if (authority.choices.none { it.selection === target.selection && !it.info }) return@synchronized false
         withNodeProbeArtifact { raw, choices ->
-            val index = choices.indexOfFirst { it.selection === target.selection }
-            if (index < 0 || choices[index].protocol != target.protocol) return@withNodeProbeArtifact false
-            val endpoint = SafeProxyConfig.probeEndpoints(raw).getOrNull(index) ?: return@withNodeProbeArtifact false
+            val position = choices.indexOfFirst { it.selection === target.selection }
+            if (position < 0 || choices[position].protocol != target.protocol) return@withNodeProbeArtifact false
+            val originalIndex = authority.choiceBase.getOrNull(position)?.index ?: return@withNodeProbeArtifact false
+            val endpoint = SafeProxyConfig.probeEndpoints(raw).firstOrNull { it.index == originalIndex }
+                ?: return@withNodeProbeArtifact false
             endpoint.endpoint == target.endpoint && endpoint.port == target.port && endpoint.protocol == target.protocol &&
                 probeTransport(endpoint) == target.transport
         } == true
@@ -1228,8 +1233,25 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
     private fun describe(raw: ByteArray, until: Instant?, usage: SubscriptionUsage? = null): LocalSubscriptionSnapshot {
         val nodes = if (allowHostnamePreparation) SafeProxyConfig.validateForPreparation(raw) else {
             val inspected = SafeProxyConfig.inspect(raw)
-            SafeProxyConfig.project(raw, 0).fill(0)
-            inspected
+            val preview = inspected.firstOrNull { !it.info && it.supported }
+                ?: inspected.firstOrNull { !it.info }
+                ?: throw UnsafeProxyConfiguration(SafeProxyConfig.RejectionReason.Protocol)
+            try {
+                SafeProxyConfig.project(raw, preview.index).fill(0)
+                // Unsupported protocol types are excluded from the node list;
+                // provider notices stay display-only.
+                inspected.filter { it.info || it.supported }
+            } catch (failure: UnsafeProxyConfiguration) {
+                if (failure.reason != SafeProxyConfig.RejectionReason.EndpointHostname) throw failure
+                // A hostname endpoint is a connection-time concern: its resolution is
+                // separately authorized when a connection is prepared, never at
+                // listing/selection/storage time. The strict projection above must not
+                // poison the snapshot (and, through it, the recovery journal) for the
+                // whole subscription when only the endpoint form is a hostname: fall
+                // back to the preparation-validated list, whose hostnames stay
+                // unresolved originals. No connection config is produced from them here.
+                SafeProxyConfig.validateForPreparation(raw)
+            }
         }
         return LocalSubscriptionSnapshot(if (until != null && until <= now()) LocalSubscriptionStatus.EXPIRED else LocalSubscriptionStatus.READY,
             true, true, nodes, until, usage = usage)
@@ -1401,8 +1423,16 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
     suspend fun clearAccountSubscription(ownerCleanup: suspend () -> Unit, commitFence: ((() -> Unit) -> Unit)) {
         if (manualSources !is LibraryManualSourceStore) return unlinkAndAwait(ownerCleanup, commitFence)
         var observer: (() -> Unit)? = null
-        val clearVersion: Long
-        val accountActive: Boolean
+        var clearVersion = 0L
+        // Retry path: a previous failed logout left the manager storage-blocked. Unblock only when the library is
+        // readable again; the clear below re-validates and re-blocks on any new failure.
+        synchronized(lock) {
+            if (authority.manualStorageBlocked && !authority.incompleteClear) try {
+                manualSources.readLibrary()?.use { authority.manualStorageBlocked = false }
+            } catch (_: Exception) { }
+        }
+        // In-memory fallback when the library itself cannot be read: assume the account is active if it was selected.
+        var accountActive = synchronized(lock) { authority.selectionSourceKind == ManualSourceKind.LegacyRemote }
         try {
             synchronized(lock) {
                 accountActive = readLibrary().use { it.selector == ConfigurationSelector.Account }
@@ -1419,7 +1449,21 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
             }
         } catch (_: Exception) {
             synchronized(lock) { authority.manualStorageBlocked = true; invalidateSelections(LocalSubscriptionStatus.STORAGE_ERROR) }
-            throw PortalFailure(PortalFailure.Reason.STORAGE)
+            // Admission is already revoked (STORAGE_ERROR + blocked); an active account owner must still be stopped.
+            // A manually imported active source (accountActive == false) is never stopped here.
+            val original = PortalFailure(PortalFailure.Reason.STORAGE)
+            try { observer?.invoke() } catch (e: Exception) { original.addSuppressed(e) }
+            observer = null
+            if (accountActive) {
+                try { ownerCleanup() } catch (e: Exception) { original.addSuppressed(e) }
+                // Persistent pending-revoke marker: the selector leaves Account in its own store, so a restart never
+                // re-admits account bytes that could not be deleted. A retry finishes the data clear.
+                try { persistAccountDeselected() } catch (e: Exception) { original.addSuppressed(e) }
+                // Last-resort durable marker when the profile cannot be deleted: overwrite it with an expired,
+                // URL-less, INVALID_LINK tombstone (also wipes the account bytes). A restart cannot admit it.
+                try { tombstoneAccountProfile() } catch (e: Exception) { original.addSuppressed(e) }
+            }
+            throw original
         } finally { observer?.invoke() } // Never call the owner while holding the capability lock.
         if (!accountActive) return
         ownerCleanup() // Stops the tunnel / removes prepared material of the account source.
@@ -1442,6 +1486,25 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
             }
         } }
         if (!completed) throw PortalFailure(PortalFailure.Reason.STORAGE)
+    }
+    private fun tombstoneAccountProfile() = synchronized(lock) {
+        if (profiles.read()?.use { true } != true) return@synchronized
+        CachedSubscription("revoked", "proxies: []\n".toByteArray(), Instant.EPOCH, null,
+            LocalSubscriptionStatus.INVALID_LINK).use(profiles::save)
+    }
+    private fun persistAccountDeselected() = synchronized(lock) {
+        // Direct store read: the manager is already storage-blocked by the failure that brought us here.
+        val store = manualSources as? LibraryManualSourceStore ?: return@synchronized
+        (store.readLibrary() ?: return@synchronized).use { library ->
+            if (library.selector != ConfigurationSelector.Account) return@use
+            val nextRevision = UUID.randomUUID().toString()
+            ConfigurationLibrary(entries = library.entries, selector = ConfigurationSelector.None,
+                selectorRevision = nextRevision).use { next ->
+                writeLibrary(next)
+                authority.selectionSourceKind = ManualSourceKind.None
+                authority.selectionSourceRevision = nextRevision
+            }
+        }
     }
     private fun rememberObservation(kind: LocalSubscriptionStatus) {
         if (kind !in setOf(LocalSubscriptionStatus.EXPIRED, LocalSubscriptionStatus.INVALID_LINK)) return
@@ -1653,13 +1716,16 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
                 val snapshot = refreshLocked(expectedEpoch) { fresh, raw, freshBinding, freshEpoch ->
                     if (fresh.status != LocalSubscriptionStatus.READY) return@refreshLocked
                     val selected = (intent as? SelectionIntent.Selected)?.selection
-                    index = authority.choices.indexOfFirst { it.selection === selected && !it.info }
-                    if (index < 0) {
+                    val position = authority.choices.indexOfFirst { it.selection === selected && !it.info }
+                    // Choices exclude unsupported types; preparation needs the
+                    // node's original index in the raw artifact.
+                    index = authority.choiceBase.getOrNull(position)?.index ?: -1
+                    if (position < 0 || index < 0) {
                         result = ConfigPreparation.SelectionRequired(authority.choices.toList()); return@refreshLocked
                     }
                     binding = freshBinding; epoch = freshEpoch; until = fresh.validUntil
                     selectionAtPreparation = authority.selected
-                    preparedNode = authority.choices[index].let {
+                    preparedNode = authority.choices[position].let {
                         com.gccwebos.android.core.PreparedNodeLabel(it.selection, it.name, it.protocol)
                     }
                     rawCopy = raw.copyOf()
@@ -1672,6 +1738,13 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
                     LocalSubscriptionStatus.STORAGE_ERROR -> PreparationFailure.STORAGE
                     else -> PreparationFailure.NETWORK
                 })
+                PrepTrace.markLazy {
+                    when (val settled = result) {
+                        is ConfigPreparation.Unavailable -> "prepare-result unavailable reason=${settled.reason.name} status=${snapshot.status.name}"
+                        is ConfigPreparation.SelectionRequired -> "prepare-result selection-required status=${snapshot.status.name}"
+                        else -> "prepare-result refreshed status=${snapshot.status.name}"
+                    }
+                }
             }
             // Network waits hold neither the subscription monitor nor its operation mutex.
             // A refresh, unlink, changed selection or cancellation can revoke this epoch immediately.
@@ -1769,6 +1842,8 @@ class LocalSubscriptionManager(private val delivery: DeliveryStore, private val 
             } finally { result.bytes.fill(0) }
         } catch (cancel: CancellationException) { throw cancel }
         catch (failure: Exception) {
+            // Enum/class only: tells a download failure from a storage/projection rejection in release logs.
+            PrepTrace.markLazy { ReadSummary.failureLine("refresh-fail", failure) }
             return synchronized(lock) {
                 if (revision != epoch) throw CancellationException("Subscription operation cancelled")
                 val kind = when {

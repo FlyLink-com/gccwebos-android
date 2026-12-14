@@ -77,7 +77,8 @@ class ManualSourceAuthorityTest {
         for (bad in listOf(byteArrayOf(0xc3.toByte(), 0x28), ByteArray(65537) { 32 },
             "https://evil.invalid/sub/a/synthetic".toByteArray(),
             "https://sub.invalid/sub/a/synthetic?secret=not-allowed".toByteArray(),
-            (yaml().toString(Charsets.UTF_8) + "  - name: bad\n    type: unknown\n").toByteArray())) {
+            // A supported protocol with invalid/missing options still rejects whole.
+            (yaml().toString(Charsets.UTF_8) + "  - name: bad\n    type: ss\n").toByteArray())) {
             try { f.local(bad); fail("Rejected fixture was admitted") } catch (_: Exception) { }
             assertSame(before, f.manager.nodeSelectionSnapshot().choices.single().selection)
         }

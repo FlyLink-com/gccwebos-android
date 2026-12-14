@@ -11,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -270,16 +271,51 @@ internal fun NodeSelectionPanel(state: NodeSelectionController, nodes: List<Safe
                                 .testTag("nodes-connected-registry-empty"),
                         )
                     } else if (showSourceRows) {
-                        readOnlyNodes.filterNot { it.info }.forEachIndexed { visibleIndex, node ->
+                        var visibleIndex = 0
+                        readOnlyNodes.forEachIndexed { position, node ->
+                            if (node.info) return@forEachIndexed
                             if (visibleIndex > 0 || displayProxy.isNotEmpty()) {
                                 HorizontalDivider(color = Brand.RowDivider.copy(alpha = .12f))
+                            }
+                            visibleIndex++
+                            // A READY list whose registry has no handles yet (revoked after login/restore)
+                            // is still selectable: a tap or long press rebuilds the registry from local
+                            // cache and selects exactly this node. Any other state keeps the existing
+                            // read-only rows with no click action.
+                            val canSelectLocally = value.status == LocalSubscriptionStatus.READY && node.supported
+                            val selectReadOnly = {
+                                val choose: () -> Unit = {
+                                    state.selectByTarget(NodeTarget(position, node.name, node.protocol)) { onSelected() }
+                                }
+                                if (selectionNeedsUnknownWarning(value.sourceKind, alreadySelected = false)) pendingUnknown = choose
+                                else choose()
                             }
                             NodeChoiceRow(node.name, node.protocol, node.supported, null,
                                 regionTag = "subscription-node-region-${node.index}",
                                 latencyTag = "subscription-node-latency-${node.index}",
-                                modifier = Modifier.testTag("subscription-node-${node.index}"), inspectionIndex = node.index)
+                                modifier = Modifier.testTag("subscription-node-${node.index}").then(
+                                    if (canSelectLocally) Modifier.combinedClickable(
+                                        enabled = !state.busy && !accountBusy,
+                                        role = Role.RadioButton,
+                                        onClickLabel = "选择此节点",
+                                        onClick = selectReadOnly,
+                                        onLongClickLabel = "选择此节点",
+                                        onLongClick = selectReadOnly,
+                                    ) else Modifier
+                                ), inspectionIndex = node.index)
                         }
                     }
+                    val listNotice = nodeListNotice(value.status, state.busy,
+                        hasRows = (showSourceRows && proxyCount > 0) || extraCount > 0,
+                        hasCapability = hasCapability, authenticated = authenticated, canImport = onImport != null,
+                        detail = state.message)
+                    if (showSourceRows && listNotice != null && !(readOnlyNodes.isNotEmpty() && connectionActive))
+                        NodeListNoticeView(listNotice, onAction = { action -> when (action) {
+                            NodeListAction.Retry -> state.refresh()
+                            NodeListAction.Import -> onImport?.invoke()
+                            NodeListAction.Account -> openAccount()
+                            NodeListAction.None -> Unit
+                        } })
                     extraRows?.invoke(this)
                 }
             }
@@ -486,7 +522,9 @@ internal fun MeasuredProxyRow(
             selected = chosen
             if (chosen) stateDescription = "已选择"
         }
-            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick),
+            .combinedClickable(enabled = enabled, role = Role.RadioButton,
+                onClickLabel = "选择此节点", onClick = onClick,
+                onLongClickLabel = "选择此节点", onLongClick = onClick),
     )
 }
 
@@ -575,4 +613,21 @@ internal fun UnknownNodeDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
         icon = GccDialogIcon.Warning, testTag = "unknown-node-dialog",
         primary = GccDialogAction("继续选择", onConfirm, testTag = "unknown-node-continue"),
         secondary = GccDialogAction("取消", onDismiss, testTag = "unknown-node-cancel"))
+}
+
+/** Loading skeleton / empty / error state of the node list with one recovery action. Rendering only. */
+@Composable
+internal fun NodeListNoticeView(notice: NodeListNotice, onAction: (NodeListAction) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp).testTag("nodes-list-notice"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (notice.loading) repeat(3) {
+            Box(Modifier.fillMaxWidth().heightIn(min = 40.dp)
+                .background(Brand.RowDivider.copy(alpha = .10f), NodeRowShape).testTag("nodes-skeleton-row"))
+        }
+        Text(notice.message, color = Brand.Muted, fontSize = 12.sp, modifier = Modifier.testTag("nodes-list-notice-text"))
+        val label = notice.actionLabel
+        if (!notice.loading && notice.action != NodeListAction.None && label != null)
+            TextButton(onClick = { onAction(notice.action) }, modifier = Modifier.heightIn(min = 48.dp)
+                .testTag("nodes-list-notice-action")) { Text(label) }
+    }
 }

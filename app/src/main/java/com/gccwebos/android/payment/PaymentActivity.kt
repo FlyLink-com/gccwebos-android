@@ -95,12 +95,44 @@ open class PaymentActivity : ComponentActivity() {
                                            params: FileChooserParams?): Boolean { callback?.onReceiveValue(null); return true }
         }
         view.webViewClient = object : WebViewClient() {
+            /**
+             * Sub-frame document loads never reach shouldOverrideUrlLoading on this WebView (measured on the
+             * API 33 emulator: parser-inserted and script-created iframes alike loaded an unestablished host with
+             * no override call), so the policy's sub-frame rule — frames may only load established hosts — is
+             * enforced here instead. A request counts as a sub-frame document when it is not for the main frame
+             * and its Accept header asks for HTML; images, scripts and other subresources are not policed here.
+             * A refused frame gets an empty document and the same inline notice the override path would show.
+             * Deep links are left alone: the override callback does fire for those and owns the hand-off.
+             */
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                if (request.isForMainFrame) return null
+                val accept = request.requestHeaders["Accept"] ?: return null
+                if (!accept.contains("text/html")) return null
+                val url = request.url?.toString() ?: return null
+                return when (val decision = policy?.decide(url, mainFrame = false) ?: PaymentNavigation.Block(BlockReason.MalformedUrl)) {
+                    PaymentNavigation.Allow -> null
+                    is PaymentNavigation.Alipay -> null
+                    is PaymentNavigation.Block -> {
+                        debugLog("intercept-block reason=${decision.reason} scheme=${request.url.scheme} host=${request.url.host}")
+                        if (decision.reason == BlockReason.OtherOrigin) state.blockedOrigin = true
+                        WebResourceResponse("text/html", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
+                    }
+                }
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                 when (val decision = policy?.decide(request.url.toString(), mainFrame = request.isForMainFrame,
                     redirect = request.isRedirect, userGesture = request.hasGesture()) ?: PaymentNavigation.Block(BlockReason.MalformedUrl)) {
                     PaymentNavigation.Allow -> {
                         debugLog("allow main=${request.isForMainFrame} redirect=${request.isRedirect} gesture=${request.hasGesture()} " +
                             "scheme=${request.url.scheme} host=${request.url.host} hops=${policy?.hops}")
+                        // A new top-level page starts here, on the UI thread, before any of its
+                        // sub-frame requests can be intercepted — so this is where a stale
+                        // blocked-origin notice from the previous page is cleared. It must not be
+                        // cleared in onPageStarted: the intercept callback runs on an IO thread
+                        // and can land first (re-run 43177233053: block 08:16:44.491, start
+                        // 08:16:44.494), which wiped the notice for the page it belonged to.
+                        if (request.isForMainFrame) state.blockedOrigin = false
                         false
                     }
                     is PaymentNavigation.Alipay -> {
@@ -120,7 +152,10 @@ open class PaymentActivity : ComponentActivity() {
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 debugLog("started host=${url?.let { Uri.parse(it).host }}")
                 state.failure = null
-                state.blockedOrigin = false
+                // No blockedOrigin reset here on purpose: the sub-frame intercept runs on an IO
+                // thread and can land before this start event (see the Allow branch above, where
+                // a stale notice is cleared instead). `failure` is safe to reset: every writer
+                // of it runs on this same UI thread.
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
@@ -156,7 +191,7 @@ open class PaymentActivity : ComponentActivity() {
     }
 
     /** Debug builds only, tag GCCPay: event kinds, codes and hosts. Never a URL path/query, header, cookie or page text. */
-    private fun debugLog(line: String) { if (com.gccwebos.android.BuildConfig.DEBUG) android.util.Log.i("GCCPay", line) }
+    private fun debugLog(line: String) = com.gccwebos.android.portal.DebugLog.i("GCCPay", line)
 
     private fun handOff(uri: String) {
         val now = SystemClock.elapsedRealtime()
@@ -177,6 +212,7 @@ open class PaymentActivity : ComponentActivity() {
     private fun retry() {
         val view = webView ?: run { finish(); return }
         state.failure = null
+        state.blockedOrigin = false
         state.progress = 0
         state.pageShown = false
         policy?.restart() // A reload of the gateway entry is a new chain.

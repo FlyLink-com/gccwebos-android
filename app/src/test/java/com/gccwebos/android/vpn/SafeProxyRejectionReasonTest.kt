@@ -103,9 +103,9 @@ class SafeProxyRejectionReasonTest {
         }
     }
 
-    @Test fun disabledTlsHasFixedProtocolOptionsReasonAndKeepsDisplayOnlyInspection() {
+    @Test fun disabledTlsHasFixedProtocolOptionTlsReasonAndKeepsDisplayOnlyInspection() {
         val input = vless.replace("tls: true", "tls: false")
-        rejects("ProtocolOptions", input)
+        rejects("ProtocolOptionTls", input)
         val metadata = SafeProxyConfig.inspect(input.toByteArray())
         assertEquals(1, metadata.size)
         assertFalse(metadata.single().supported)
@@ -147,7 +147,7 @@ class SafeProxyRejectionReasonTest {
 
     @Test fun categoriesNeverCarryRejectedMaterialOrCause() {
         val marker = "synthetic-sensitive-marker"
-        val error = rejects("ProtocolOptions", ss.replace("aes-128-gcm", marker))
+        val error = rejects("ProtocolOptionCipher", ss.replace("aes-128-gcm", marker))
         assertFalse(error.toString().contains(marker))
         assertEquals("Unsupported or unsafe proxy configuration", error.message)
         assertNull(error.cause)

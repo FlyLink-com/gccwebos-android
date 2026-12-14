@@ -20,7 +20,11 @@ class SavedSession(val token: Secret, val accountId: String, val expiresAt: Inst
         Session(token, accountId, expiresAt, remaining, elapsed)
     } catch (_: Exception) { null }
     companion object {
-        const val MAX_NATIVE_SESSION_MILLIS = 30 * 60 * 1000L
+        /** Production Portal Cognito refresh tokens are valid for 30 days;
+         *  persisted login aligns to that validity and never outlives it. */
+        const val REFRESH_TOKEN_VALIDITY_DAYS = 30L
+        const val REFRESH_TOKEN_VALIDITY_SECONDS = REFRESH_TOKEN_VALIDITY_DAYS * 24 * 60 * 60
+        const val MAX_NATIVE_SESSION_MILLIS = REFRESH_TOKEN_VALIDITY_SECONDS * 1000
         fun capture(value: Session, now: Instant, elapsed: Long): SavedSession {
             require(value.valid(now, elapsed))
             val remaining = minOf(MAX_NATIVE_SESSION_MILLIS, value.lifetimeMillis - (elapsed - value.receivedElapsed), Duration.between(now, value.expiresAt).toMillis())

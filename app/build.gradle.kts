@@ -66,6 +66,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true; buildConfig = true }
+    testOptions { unitTests.isIncludeAndroidResources = true }
     lint { abortOnError = true }
     // Go already strips this verified library (-s -w). NDK stripping rewrites ELF
     // metadata even then; preserve its fixed byte identity for every APK variant.
@@ -93,8 +94,8 @@ android {
 val verifiedConnectionLibraries = tasks.register("verifyConnectionLibraries") {
     doLast {
         val expected = mapOf(
-            "arm64-v8a" to "2737f327ecdef298907c6d10913eaf71196d6772b7ab2bb10c0ab2d9b1f37463",
-            "x86_64" to "6e8ab0ed35e94cf128ce53523332bd3b50c9e10cb03ac768bd3a55c91ee252c8")
+            "arm64-v8a" to "44548dcdd39375cee90e3d13c2a297d8c26a3e279fd7d2e0ca7f8f06cc0f4b6a",
+            "x86_64" to "519de7684513276fcbb2a304e0d57b761d2b5ac61ff33e8485e1196e835f3c58")
         expected.forEach { (abi, digest) ->
             val file = rootProject.file("native/build/jniLibs/$abi/libgccmihomo.so")
             check(file.isFile) { "Materialize verified native libraries before building a release or connection candidate" }
@@ -140,6 +141,9 @@ dependencies {
     implementation("com.google.zxing:core:3.4.1")
     testImplementation("org.json:json:20240303")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.16")
+    testImplementation(platform(composeBom))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
     androidTestImplementation(platform(composeBom))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")

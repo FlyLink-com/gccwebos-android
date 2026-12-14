@@ -28,6 +28,14 @@ class ConnectionControlsTest {
         assertTrue(connected.canDisconnect)
         assertFalse(connected.canConnect)
     }
+    @Test fun preparationSubclassIsPublishedAsEnumOnlyFailureDetail() {
+        val failed = connectionControls(ConnectionState.Failed(Failure.PREPARATION_FAILED,
+            com.gccwebos.android.core.PreparationFailure.STALE), 20)
+        assertEquals(com.gccwebos.android.ConnectionFailure.ReadFailed, failed.failure)
+        assertEquals("STALE", failed.failureDetail)
+        assertNull(connectionControls(ConnectionState.Failed(Failure.TUNNEL_FAILED), 21).failureDetail)
+        assertNull(connectionControls(ConnectionState.Connected("synthetic"), 22).failureDetail)
+    }
     @Test fun activeNodeLabelIsPublishedOnlyWithConnected() {
         val label = com.gccwebos.android.core.PreparedNodeLabel(com.gccwebos.android.core.ConnectionSelection(),
             "🇺🇸 美国 01", "hysteria2")

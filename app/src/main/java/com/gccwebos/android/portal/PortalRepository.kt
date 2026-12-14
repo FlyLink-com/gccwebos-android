@@ -33,8 +33,10 @@ class PortalRepository(private val transport: PortalTransport, private val store
     manualSources: ManualSourceStore? = null,
     externalSubscription: SubscriptionSource = ManualSubscriptionTransport(),
     nodeChoices: NodeChoiceStore? = null,
-    nodeOverrides: NodeOverrideStore? = null) {
-    val localSubscriptions = LocalSubscriptionManager(store, profiles, subscription, policy, now,
+    nodeOverrides: NodeOverrideStore? = null,
+    authority: LocalSubscriptionAuthority = LocalSubscriptionAuthority.process,
+    private val passwordGateway: PasswordGateway = HttpsPasswordGateway()) {
+    val localSubscriptions = LocalSubscriptionManager(store, profiles, subscription, policy, now, authority = authority,
         allowHostnamePreparation = allowHostnamePreparation, manualSources = manualSources, externalSource = externalSubscription,
         nodeChoices = nodeChoices, nodeOverrides = nodeOverrides)
     private val mutex = Mutex()
@@ -173,6 +175,16 @@ class PortalRepository(private val transport: PortalTransport, private val store
         expectCurrent(response, setOf(200), epoch); checkGeneration(epoch); activeSession()
         PortalJson.security(response.body)
     } }
+    /** Forgot-password email code; unauthenticated, no session touched. */
+    suspend fun forgotPassword(email: String) = passwordGateway.forgot(email)
+    suspend fun confirmForgotPassword(email: String, code: String, newPassword: String) =
+        passwordGateway.confirm(email, code, newPassword)
+    /** Signed-in change: bound to the exact active session generation. */
+    suspend fun changePassword(current: String, newPassword: String): Unit = mutex.withLock {
+        val epoch = generation.get(); val active = activeSession()
+        passwordGateway.change(active.token, current, newPassword)
+        checkGeneration(epoch); activeSession()
+    }
     suspend fun refresh(): Resource = mutex.withLock { guarded { refreshLocked() } }
     private suspend fun refreshLocked(epoch: Long = generation.get()): Resource = refreshOverviewLocked(epoch).resource
     /** Existing import refresh semantics, now carrying the identity of that exact read. */
@@ -319,9 +331,22 @@ class PortalRepository(private val transport: PortalTransport, private val store
                     catch (failure: UnsafeProxyConfiguration) {
                         return@guarded ImportSnapshot(resource, ImportStatus.UNSUPPORTED_CONFIGURATION, rejection = failure.reason)
                     }
-                val projected = try { SafeProxyConfig.project(raw, selected.index) }
+                // Offline preview projects the first supported node, never an
+                // excluded unsupported type or provider notice at index 0.
+                val previewIndex = if (selection != null) selected.index
+                    else (nodes.firstOrNull { !it.info && it.supported }
+                        ?: nodes.firstOrNull { !it.info })?.index ?: -1
+                val projected = try { SafeProxyConfig.project(raw, previewIndex) }
                     catch (failure: UnsafeProxyConfiguration) {
-                        if (allowHostnamePreparation && onPrepared == null &&
+                        // The projection only builds the connection preview. A hostname
+                        // endpoint is a connection-time concern (resolution is separately
+                        // authorized when a connection is prepared); it must not abort the
+                        // profile commit below or leave the legacy recovery journal stuck
+                        // forever, which would brick node selection for the whole
+                        // subscription. With projected == null no connection config is
+                        // produced from a hostname profile in this build, so the
+                        // connection-time gate is unchanged.
+                        if (onPrepared == null &&
                             failure.reason == SafeProxyConfig.RejectionReason.EndpointHostname) null
                         else return@guarded ImportSnapshot(resource, ImportStatus.UNSUPPORTED_CONFIGURATION, nodes, failure.reason)
                     }
@@ -404,7 +429,7 @@ class PortalRepository(private val transport: PortalTransport, private val store
         guarded {
             require(ReferralJson.validRequest(path, body))
             val epoch = generation.get(); val active = activeSession()
-            require(Regex("[a-z][a-z0-9_]{2,95}").matches(active.token.value))
+            require(active.token.value.isNotBlank() && active.token.value.length <= 8192 && active.token.value.none { it.isISOControl() })
             if (expectedSession != null && expectedSession != sessionBinding(active.token)) throw CancellationException("Referral session changed")
             val response = transport.referral(path, body, active.token)
             currentCoroutineContext().ensureActive(); checkGeneration(epoch); activeSession()
@@ -452,12 +477,13 @@ class PortalRepository(private val transport: PortalTransport, private val store
                     throw PortalFailure(PortalFailure.Reason.RECOVERY_REQUIRED, PortalFailure.RecoveryCause.MODEL_CHANGED)
                 acquireLocked(resource, epoch)?.let { ImportDelivery(it) }
             }
-            CommerceModel.LEGACY -> acquireLegacyImportLocked(resource, overview, epoch, active, clearVersion)
+            CommerceModel.LEGACY -> acquireLegacyImportLocked(resource, overview, epoch, active, clearVersion,
+                refreshDelivery = localSubscriptions.snapshot().nodes.isEmpty())
         }
     }
 
     private suspend fun acquireLegacyImportLocked(resource: Resource.Available, overview: BoundAccountOverview,
-        epoch: Long, active: Session, clearVersion: Long): ImportDelivery? {
+        epoch: Long, active: Session, clearVersion: Long, refreshDelivery: Boolean = false): ImportDelivery? {
         var journal = store.readLegacyRecovery()
         val binding = sessionBinding(active.token)
         val main = store.read()
@@ -486,18 +512,27 @@ class PortalRepository(private val transport: PortalTransport, private val store
                 !sameDeliveryRecord(current.candidate, staged.candidate) || current.phase != staged.phase)
                 throw PortalFailure(PortalFailure.Reason.RECOVERY_REQUIRED, PortalFailure.RecoveryCause.JOURNAL_CONFLICT)
         }
-        if (staged.candidate.url == null) {
+        // A cached candidate URL can be a superseded link (reset/rotation)
+        // while the journal stays reusable for the whole session. When the
+        // cached profile has no nodes, re-reveal the current stored URL;
+        // the formal setup reveal is repeatable. A non-200 reveal keeps the
+        // cached candidate so an offline import can still be attempted.
+        if (staged.candidate.url == null ||
+            refreshDelivery && staged.phase == LegacyRecoveryPhase.ACKNOWLEDGED) {
             val reveal = transport.request("/api/portal/resources/current/setup",
                 JSONObject().put("idempotencyKey", staged.candidate.operationKey).toString(), active.token)
-            expectCurrent(reveal, setOf(200), epoch)
-            currentCoroutineContext().ensureActive()
-            val received = PortalJson.delivery(reveal.body, staged.candidate, policy)
-            synchronized(activationLock) {
-                localSubscriptions.withClearVersion(clearVersion) {
-                    checkStage()
-                    staged = LegacyRecoveryJournal(staged.original, received, LegacyRecoveryPhase.REVEALED)
-                    store.saveLegacyRecovery(staged)
+            if (reveal.status == 200) {
+                currentCoroutineContext().ensureActive()
+                val received = PortalJson.delivery(reveal.body, staged.candidate, policy)
+                synchronized(activationLock) {
+                    localSubscriptions.withClearVersion(clearVersion) {
+                        checkStage()
+                        staged = LegacyRecoveryJournal(staged.original, received, LegacyRecoveryPhase.REVEALED)
+                        store.saveLegacyRecovery(staged)
+                    }
                 }
+            } else if (staged.candidate.url == null) {
+                expectCurrent(reveal, setOf(200), epoch)
             }
         }
         if (staged.candidate.pendingAck) {
@@ -634,9 +669,15 @@ class PortalRepository(private val transport: PortalTransport, private val store
             try { sessions.clear() } catch (_: Exception) { }
         }
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            // Each required step runs independently: a session-store failure must never skip the account
+            // source revocation or the owner (tunnel) stop. The first failure is preserved and rethrown only
+            // after every step was attempted, so logout is reported complete only when all of them succeeded.
+            var failure: Throwable? = null
             try { mutex.withLock { invalidateImport(); session = null; totpExpiry = null; sessions.clear() } }
-            catch (_: PortalFailure) { throw PortalFailure(PortalFailure.Reason.STORAGE) }
-            localSubscriptions.clearAccountSubscription(ownerCleanup, commitFence)
+            catch (error: Exception) { failure = PortalFailure(PortalFailure.Reason.STORAGE) }
+            try { localSubscriptions.clearAccountSubscription(ownerCleanup, commitFence) }
+            catch (error: Throwable) { if (failure == null) failure = error else failure.addSuppressed(error) }
+            failure?.let { throw it } // Caller keeps the retry entry; a retry re-runs every idempotent step.
         }
     }
     /** Account logout does not unlink a previously acknowledged local subscription capability. */

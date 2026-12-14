@@ -111,10 +111,9 @@ class CommerceEligibilityUiTest {
     private fun submitLogin() {
         compose.onNodeWithTag("nav-Profile").performClick()
         compose.onNodeWithTag("mine-go-login").performScrollTo().performClick()
-        compose.waitUntil(5000) { ::account.isInitialized && account.challenge != null && !account.challengeLoading && !account.busy }
+        compose.waitUntil(5000) { ::account.isInitialized && !account.busy }
         compose.onNodeWithTag("login-account").performTextReplacement("eligibility_$owner@example.invalid")
         compose.onNodeWithTag("login-password").performTextReplacement("synthetic-only")
-        compose.onNodeWithTag("login-answer").performTextReplacement("3")
         compose.onNodeWithTag("login-submit").performScrollTo().performClick()
         if (secondFactor) {
             compose.waitUntil(5000) { account.factorReference != null && !account.busy }
@@ -310,7 +309,7 @@ class CommerceEligibilityUiTest {
         }
         compose.waitUntil(5000) { commerceReads.size == 4 && !commerce.busy }
         assertLoaded(CommerceMode.Wallet)
-        compose.onNodeWithTag("recharge-status").performScrollTo().assertTextEquals("提交结果尚未确认，请保留原记录。")
+        compose.onNodeWithTag("recharge-status").performScrollTo().assertTextEquals("提交结果尚未确认，可直接重新充值，或点下方查询。")
         compose.runOnIdle {
             assertTrue(commerce.pendingRecharge); assertSame(pending, recovery.pending)
             assertEquals(expectedReads(CommerceMode.Wallet) + expectedReads(CommerceMode.Wallet), commerceReads.map { it.first })

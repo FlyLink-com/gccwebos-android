@@ -67,7 +67,7 @@ class AppShellTest {
         compose.onNodeWithTag("connection-hero").assertExists()
         compose.onNodeWithTag("account-usage-card").assertExists()
         compose.onNodeWithTag("subscription-waterdrop").assertDoesNotExist()
-        compose.onNodeWithTag("vpn-connect").assertTextEquals("开通飞连vpn").assertIsEnabled()
+        compose.onNodeWithTag("vpn-connect").assertTextEquals("开通飞连VPN").assertIsEnabled()
         compose.onNodeWithTag("local-subscription-title").assertDoesNotExist()
         compose.onNodeWithTag("subscription-usage-unavailable").assertDoesNotExist()
         compose.onNodeWithTag("account-usage-remaining").assertTextEquals("暂未获取")
@@ -76,7 +76,7 @@ class AppShellTest {
         compose.onNodeWithTag("vpn-connect").performScrollTo().performClick()
         compose.onNodeWithTag("usage-guest-guidance").assertExists()
         compose.onNodeWithTag("usage-guest-login").assertIsEnabled()
-        compose.onNodeWithTag("usage-guest-register").assertIsEnabled()
+        compose.onNodeWithTag("usage-guest-register").assertDoesNotExist()
         compose.onNodeWithTag("login-screen").assertDoesNotExist()
         compose.runOnIdle { assertEquals(emptyList<String>(), requests.toList()) }
     }
@@ -90,7 +90,7 @@ class AppShellTest {
         compose.onNodeWithTag("connection-status").assertTextEquals("未连接")
         compose.onNodeWithTag("local-subscription-title").assertDoesNotExist()
         // A saved local profile cannot authenticate this account card or open a production engine.
-        compose.onNodeWithTag("vpn-connect").assertTextEquals("开通飞连vpn").assertIsEnabled()
+        compose.onNodeWithTag("vpn-connect").assertTextEquals("开通飞连VPN").assertIsEnabled()
         compose.onNodeWithText("已连接").assertDoesNotExist()
         // Signed-out + READY local config with no subscription usage hides the usage card (C10/C11).
         compose.onNodeWithTag("account-usage-remaining").assertDoesNotExist()
@@ -148,7 +148,7 @@ class AppShellTest {
         compose.onNodeWithTag("login-screen").assertDoesNotExist()
         compose.onNodeWithTag("connection-welcome").assertDoesNotExist()
         compose.onNodeWithTag("connection-hero").assertExists()
-        compose.onNodeWithTag("vpn-connect").assertTextEquals("开通飞连vpn").assertIsEnabled()
+        compose.onNodeWithTag("vpn-connect").assertTextEquals("开通飞连VPN").assertIsEnabled()
         compose.runOnIdle { assertEquals(emptyList<String>(), requests.toList()) }
     }
 
@@ -161,14 +161,15 @@ class AppShellTest {
         compose.onNodeWithTag("mine-go-login").performScrollTo().performClick()
         compose.onNodeWithTag("login-screen").assertExists()
         compose.onNodeWithTag("login-account").performScrollTo().performTextInput("navigation@example.invalid")
-        compose.onNodeWithTag("login-register").performScrollTo().performClick()
-        compose.onNodeWithTag("registration-form").assertExists()
+        compose.onNodeWithTag("login-register").assertDoesNotExist()
+        compose.onNodeWithTag("login-answer").assertDoesNotExist()
+        compose.onNodeWithTag("registration-form").assertDoesNotExist()
         compose.onNodeWithTag("nav-Connect").performClick()
         compose.onNodeWithTag("page-Connect").assertExists()
         compose.onNodeWithTag("login-screen").assertDoesNotExist()
         compose.runOnIdle {
             assertEquals("navigation@example.invalid", state.account)
-            check(requests.all { it == "/api/portal/human-challenges" })
+            check(requests.isEmpty())
         }
     }
 
@@ -184,12 +185,9 @@ class AppShellTest {
         compose.onNodeWithTag("page-Connect").assertExists()
         compose.onNodeWithTag("usage-guest-guidance").assertDoesNotExist()
         compose.onNodeWithTag("vpn-connect").performScrollTo().performClick()
-        compose.onNodeWithTag("usage-guest-register").performClick()
-        compose.onNodeWithTag("registration-form").assertExists()
-        compose.onNodeWithTag("nav-Connect").performClick()
-        compose.onNodeWithTag("page-Connect").assertExists()
+        compose.onNodeWithTag("usage-guest-register").assertDoesNotExist()
         compose.onNodeWithTag("registration-form").assertDoesNotExist()
-        compose.runOnIdle { check(requests.all { it == "/api/portal/human-challenges" }) }
+        compose.runOnIdle { check(requests.isEmpty()) }
     }
 
     @Test fun anonymousPlansNeverExposePrivateCatalogOrBalanceAndNodesHaveIndependentTab() {
@@ -229,8 +227,8 @@ class AppShellTest {
         compose.onNodeWithTag("wallet-balance").assertDoesNotExist()
         compose.onNodeWithTag("page-Profile").assertDoesNotExist()
         compose.onNodeWithTag("nav-Connect").performClick()
-        compose.onNodeWithTag("vpn-connect").assertTextEquals("开通飞连vpn").assertIsEnabled()
-        compose.runOnIdle { check(requests.all { it == "/api/portal/human-challenges" }) }
+        compose.onNodeWithTag("vpn-connect").assertTextEquals("开通飞连VPN").assertIsEnabled()
+        compose.runOnIdle { check(requests.isEmpty()) }
     }
 
     private val nodeReads = AtomicInteger()
@@ -295,7 +293,7 @@ class AppShellTest {
         assertNodeSelectionReturnedToConnection()
         compose.onNodeWithTag("connection-node-name", useUnmergedTree = true).assertTextEquals("重复节点")
         compose.onNodeWithTag("connection-node-protocol", useUnmergedTree = true).assertTextEquals("SS")
-        compose.onNodeWithTag("vpn-connect").assertTextEquals("开通飞连vpn").assertIsEnabled()
+        compose.onNodeWithTag("vpn-connect").assertTextEquals("开通飞连VPN").assertIsEnabled()
         compose.onNodeWithTag("nav-Lines").performClick()
         compose.onNodeWithTag("node-choice-1").assertIsSelected()
         compose.onNodeWithTag("node-choice-0").assertIsNotSelected()

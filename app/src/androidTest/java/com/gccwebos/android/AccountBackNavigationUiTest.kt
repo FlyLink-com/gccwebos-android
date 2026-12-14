@@ -141,7 +141,7 @@ class AccountBackNavigationUiTest {
     private fun beginLogin() {
         compose.onNodeWithTag("nav-Profile").performClick()
         compose.onNodeWithTag("mine-go-login").performScrollTo().performClick()
-        compose.waitUntil(10_000) { account.challenge != null && !account.challengeLoading }
+        compose.waitUntil(10_000) { !account.busy }
         compose.runOnIdle {
             account.account = "back.fixture@example.invalid"
             account.password = "synthetic-back-password"

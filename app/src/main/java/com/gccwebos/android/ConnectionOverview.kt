@@ -53,6 +53,10 @@ internal data class ConnectionControlState(
     val revision: Long = 0,
     /** Display-only: the node the running session was prepared for. Published only with Connected. */
     val activeNode: com.gccwebos.android.core.PreparedNodeLabel? = null,
+    /** Display-only: the owner is automatically restarting after an unexpected engine stop. */
+    val autoRecovering: Boolean = false,
+    /** Failure subclass enum name only (e.g. NETWORK, STALE); shown with the banner, never free text. */
+    val failureDetail: String? = null,
 )
 
 internal data class ConnectionOverviewPresentation(
@@ -122,10 +126,11 @@ internal fun connectionOverviewPresentation(
             LocalSubscriptionStatus.STORAGE_ERROR -> "本地存储异常"
             else -> error("Local error requires an explicit local status")
         }
+        control.autoRecovering && control.phase in setOf(ConnectionPhase.Failed, ConnectionPhase.Connecting) -> "正在自动重连…"
         control.phase == ConnectionPhase.Failed -> when (control.failure) {
             ConnectionFailure.NetworkUnavailable -> "无网络"
             ConnectionFailure.ResourceUnavailable -> "订阅资源不可用"
-            ConnectionFailure.ReadFailed -> "读取失败"
+            ConnectionFailure.ReadFailed -> control.failureDetail?.let { "读取失败（$it）" } ?: "读取失败"
             ConnectionFailure.Other, null -> "连接异常"
         }
         status == LocalSubscriptionStatus.MISSING -> "未配置"
@@ -136,6 +141,7 @@ internal fun connectionOverviewPresentation(
         else -> ""
     }
     val tone = when {
+        control.autoRecovering && !localError -> ConnectionVisualTone.Connecting
         localError || control.phase == ConnectionPhase.Failed -> ConnectionVisualTone.Error
         control.phase == ConnectionPhase.Connecting || control.phase == ConnectionPhase.Disconnecting -> ConnectionVisualTone.Connecting
         control.phase == ConnectionPhase.Connected -> ConnectionVisualTone.Connected
@@ -542,12 +548,10 @@ internal fun ConnectionOverview(
     }
     if (showGuestChoice && !account.authenticated) AlertDialog(
         modifier = Modifier.testTag("usage-guest-guidance"), onDismissRequest = { showGuestChoice = false },
-        title = { Text("开通飞连VPN") }, text = { Text("登录或注册后查看套餐") },
+        title = { Text("开通飞连VPN") }, text = { Text("登录后查看套餐") },
         confirmButton = { Column {
             TextButton({ showGuestChoice = false; openAccount() }, modifier = Modifier.heightIn(min = 48.dp)
                 .testTag("usage-guest-login")) { Text("登录") }
-            TextButton({ showGuestChoice = false; openRegistration() }, modifier = Modifier.heightIn(min = 48.dp)
-                .testTag("usage-guest-register")) { Text("注册") }
         } }, dismissButton = { TextButton({ showGuestChoice = false }) { Text("取消") } })
 }
 

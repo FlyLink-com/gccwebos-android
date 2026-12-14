@@ -87,9 +87,16 @@ class SafeProxyPreparationTest {
         }
     }
 
-    @Test fun unsupportedUnselectedNodeRejectsAllPreparationEntryPoints() {
-        for (bad in listOf(hy2.replace("type: hysteria2", "type: synthetic-unknown"),
-            hy2 + "\n    hop-interval: 10", hy2.replace("port: 18443", "port: 0"),
+    @Test fun unsupportedTypeExcludedButInvalidSupportedNodeRejectsEverywhere() {
+        // Only the unsupported protocol type is excluded; the supported
+        // sibling remains preparable and the excluded index never selects.
+        val mixedUnknown = mixed(ss, hy2.replace("type: hysteria2", "type: synthetic-unknown")).toByteArray()
+        assertEquals(1, SafeProxyConfig.validateForPreparation(mixedUnknown).size)
+        assertEquals("192.0.2.10", SafeProxyConfig.selectedEndpoint(mixedUnknown, 0))
+        rejected { SafeProxyConfig.selectedEndpoint(mixedUnknown, 1) }
+        rejected { SafeProxyConfig.projectResolved(mixedUnknown, 1, "203.0.113.10") }
+        // Supported protocols with invalid options still reject whole.
+        for (bad in listOf(hy2 + "\n    hop-interval: 10", hy2.replace("port: 18443", "port: 0"),
             hy2 + "\n    skip-cert-verify: true")) {
             rejectedEverywhere(mixed(ss, bad), 0)
         }
@@ -146,8 +153,10 @@ class SafeProxyPreparationTest {
                 rejected { SafeProxyConfig.projectResolved(hy2.toByteArray(), index, "203.0.113.10") }.reason)
         }
         val invalid = mixed(ss, hy2.replace("type: hysteria2", "type: synthetic-unknown")).toByteArray()
-        assertEquals(SafeProxyConfig.RejectionReason.Protocol,
+        assertEquals(SafeProxyConfig.RejectionReason.Selection,
             rejected { SafeProxyConfig.selectedEndpoint(invalid, 99) }.reason)
+        assertEquals(SafeProxyConfig.RejectionReason.Protocol,
+            rejected { SafeProxyConfig.selectedEndpoint(invalid, 1) }.reason)
     }
 
     @Test fun resolvedProjectionIsSelectedOnlyAndDoesNotRewriteRawIdentity() {

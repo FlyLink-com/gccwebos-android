@@ -26,14 +26,21 @@ class SafeProxyProbeEndpointsTest {
                 assertFalse(endpoint.toString().contains("192.0.2"))
             }
             // The DTO intentionally has no display name, original map, UUID, password, SNI or YAML field.
-            assertEquals(setOf("endpoint", "port", "protocol", "obfuscated"),
+            assertEquals(setOf("index", "endpoint", "port", "protocol", "obfuscated"),
                 endpoints.first().javaClass.declaredFields.filterNot { it.isSynthetic || java.lang.reflect.Modifier.isStatic(it.modifiers) }.map { it.name }.toSet())
         } finally { bytes.fill(0) }
     }
 
     @Test fun aValidFirstNodeNeverHidesAnInvalidLaterNodeOrRootOption() {
+        // Unsupported types are excluded from probe targets, keeping the
+        // supported node's original index.
+        val mixed = ("proxies:\n" + ss().replace("type: ss", "type: vmess") + ss()).toByteArray()
+        try {
+            val endpoints = SafeProxyConfig.probeEndpoints(mixed)
+            assertEquals(1, endpoints.size); assertEquals(1, endpoints.single().index)
+        } finally { mixed.fill(0) }
         val invalid = listOf(ss("0"), ss("65536"), ss("'443'"), ss("443", "256.0.0.1"),
-            ss().replace("type: ss", "type: vmess"), ss().replace("cipher: aes-128-gcm", "cipher: invalid"),
+            ss().replace("cipher: aes-128-gcm", "cipher: invalid"),
             ss() + "    obfs: salamander\n")
         invalid.forEach { second ->
             val bytes = ("proxies:\n" + ss() + second).toByteArray()

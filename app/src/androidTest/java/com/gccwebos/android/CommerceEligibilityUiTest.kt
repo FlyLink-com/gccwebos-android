@@ -82,6 +82,8 @@ class CommerceEligibilityUiTest {
                     }
                     rechargeOffersPath, "/api/portal/catalog/offers" -> WireResponse(200, """{"offers":[]}""")
                     "/api/portal/commerce/model" -> WireResponse(200, """{"commerceModel":"legacy"}""")
+                    // The optional plan-change read; the feature is off here (the server answers its protected 401).
+                    "/api/portal/commerce/plan-switch/state" -> WireResponse(401, """{"error":"Unauthorized"}""")
                     else -> throw AssertionError("Unexpected commerce fixture path: $path")
                 }
             }
@@ -109,10 +111,9 @@ class CommerceEligibilityUiTest {
     private fun submitLogin() {
         compose.onNodeWithTag("nav-Profile").performClick()
         compose.onNodeWithTag("mine-go-login").performScrollTo().performClick()
-        compose.waitUntil(5000) { ::account.isInitialized && account.challenge != null && !account.challengeLoading && !account.busy }
+        compose.waitUntil(5000) { ::account.isInitialized && !account.busy }
         compose.onNodeWithTag("login-account").performTextReplacement("eligibility_$owner@example.invalid")
         compose.onNodeWithTag("login-password").performTextReplacement("synthetic-only")
-        compose.onNodeWithTag("login-answer").performTextReplacement("3")
         compose.onNodeWithTag("login-submit").performScrollTo().performClick()
         if (secondFactor) {
             compose.waitUntil(5000) { account.factorReference != null && !account.busy }
@@ -141,7 +142,8 @@ class CommerceEligibilityUiTest {
         CommerceMode.Mine -> listOf(walletPath)
         CommerceMode.Wallet -> listOf(walletPath, rechargeOffersPath)
         // Plans revalidate the catalog without loading wallet or recharge resources.
-        else -> listOf("/api/portal/commerce/model", "/api/portal/catalog/offers")
+        // A loaded catalog is followed by the optional, read-only plan-change state.
+        else -> listOf("/api/portal/commerce/model", "/api/portal/catalog/offers", "/api/portal/commerce/plan-switch/state")
     }
 
     private fun assertLoaded(mode: CommerceMode, units: Int = 20) {
@@ -307,7 +309,7 @@ class CommerceEligibilityUiTest {
         }
         compose.waitUntil(5000) { commerceReads.size == 4 && !commerce.busy }
         assertLoaded(CommerceMode.Wallet)
-        compose.onNodeWithTag("recharge-status").performScrollTo().assertTextEquals("提交结果尚未确认，请保留原记录。")
+        compose.onNodeWithTag("recharge-status").performScrollTo().assertTextEquals("提交结果尚未确认，可直接重新充值，或点下方查询。")
         compose.runOnIdle {
             assertTrue(commerce.pendingRecharge); assertSame(pending, recovery.pending)
             assertEquals(expectedReads(CommerceMode.Wallet) + expectedReads(CommerceMode.Wallet), commerceReads.map { it.first })

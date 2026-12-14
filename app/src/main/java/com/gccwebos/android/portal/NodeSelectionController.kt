@@ -18,7 +18,14 @@ internal class NodeSelectionController(private val manager: LocalSubscriptionMan
     private val scope: CoroutineScope, private val authGeneration: () -> Long,
     private val allowed: () -> Boolean = { true },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Upper bound for one node-list refresh; a hung read ends as a recoverable error instead of endless loading. */
+    private val refreshTimeoutMillis: Long = RefreshTimeoutMillis,
     private val onSnapshot: (LocalSubscriptionSnapshot) -> Unit = {}) {
+    companion object {
+        const val RefreshTimeoutMillis = 45_000L
+        const val RefreshTimeoutMessage = "加载节点超时，请检查网络后重试"
+        const val RefreshFailedMessage = "加载节点失败，请重试"
+    }
     var snapshot by mutableStateOf(NodeSelectionSnapshot(LocalSubscriptionStatus.MISSING))
         private set
     var busy by mutableStateOf(false)
@@ -73,7 +80,7 @@ internal class NodeSelectionController(private val manager: LocalSubscriptionMan
         busy = true; message = null; localReadOnly = false
         task = scope.launch {
             try {
-                val value = manager.refresh()
+                val value = kotlinx.coroutines.withTimeout(refreshTimeoutMillis) { manager.refresh() }
                 coroutineContext.ensureActive()
                 if (request != generation || account != authGeneration()) return@launch
                 val previous = snapshot.selected
@@ -81,7 +88,13 @@ internal class NodeSelectionController(private val manager: LocalSubscriptionMan
                 onSnapshot(value)
                 if (previous != null && snapshot.selected == null && snapshot.status == LocalSubscriptionStatus.READY)
                     message = "配置已变化，请重新选择节点。"
+            } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                if (request == generation) { manager.invalidatePending(); message = RefreshTimeoutMessage }
             } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) {
+                // Never let a refresh failure escape the page scope; the list stays recoverable via 重试.
+                if (request == generation) message = RefreshFailedMessage
+            }
             finally { if (request == generation) busy = false }
         }
     }
@@ -90,8 +103,53 @@ internal class NodeSelectionController(private val manager: LocalSubscriptionMan
         if (accountGeneration != authGeneration()) { invalidate(); return false }
         val accepted = manager.selectNode(selection)
         snapshot = manager.nodeSelectionSnapshot()
+        // Trace: the READY-path tap goes through select() directly, so without
+        // this line a successful tap leaves no logcat trace at all. Routed
+        // through DebugLog (the single redacting gate, debug builds only);
+        // DebugLog never throws into the caller, so unit tests stay safe.
+        DebugLog.i("GCCDiag", "select accepted=$accepted status=${snapshot.status} selected=${snapshot.selected != null}")
         message = if (accepted) null else "节点已失效，请刷新后重新选择。"
         return accepted
+    }
+    /**
+     * Select a node that is on screen only as a plain summary (the registry has no opaque handle for
+     * it yet, e.g. after login/restore invalidated the handles while the cached nodes stayed listed):
+     * rebuild the registry from local cached material, then select exactly the tapped node. No network,
+     * no subscription download. A node whose local material is gone stays unselected with the same
+     * failure message as a stale handle; any other state refuses before launching.
+     */
+    fun selectByTarget(target: NodeTarget, onSelected: () -> Unit = {}): Boolean {
+        if (busy || !allowed()) return false
+        if (accountGeneration != authGeneration()) { invalidate(); return false }
+        // Fast path: a refresh landed between render and tap and the registry already has the node.
+        val direct = matchNodeTarget(snapshot.choices, target)
+        if (direct != null) {
+            val accepted = select(direct)
+            if (accepted) onSelected()
+            return accepted
+        }
+        if (snapshot.status != LocalSubscriptionStatus.READY) return false
+        val request = ++generation
+        val account = authGeneration()
+        busy = true; message = null; localReadOnly = true
+        task = scope.launch {
+            try {
+                val rebuilt = withContext(ioDispatcher) { manager.rebuildNodeSelectionFromLocal() }
+                coroutineContext.ensureActive()
+                if (request != generation || account != authGeneration() || !allowed()) return@launch
+                // Release the busy gate before selecting: select() refuses while busy, and the
+                // rebuild is done (the registry is the authority again).
+                if (request == generation) { busy = false; localReadOnly = false }
+                snapshot = manager.nodeSelectionDisplaySnapshot()
+                val local = manager.snapshot()
+                onSnapshot(local.copy(status = snapshot.status))
+                val match = matchNodeTarget(snapshot.choices, target)
+                if (rebuilt && match != null) {
+                    if (select(match)) onSelected()
+                } else message = "节点已失效，请刷新后重新选择。"
+            } finally { if (request == generation) { busy = false; localReadOnly = false } }
+        }
+        return true
     }
     /**
      * Rebuild selectable node handles from local cache only. Used when opaque handles were

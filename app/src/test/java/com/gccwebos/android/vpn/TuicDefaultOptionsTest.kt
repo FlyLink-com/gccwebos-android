@@ -155,7 +155,9 @@ class TuicDefaultOptionsTest {
     @Test fun defaultsCannotReplaceSniUuidTlsVerificationOrV5Authority() {
         val source = combined()
         rejectAll(source.replace("    sni: tls.fixture.invalid", "    sni: null"))
-        rejectAll(source.replace("\n    sni: tls.fixture.invalid", ""))
+        // Missing SNI defaults to the server; an explicit null still rejects.
+        assertEquals("192.0.2.10", proxy(SafeProxyConfig.project(
+            source.replace("\n    sni: tls.fixture.invalid", "").toByteArray(), 0)).getString("sni"))
         rejectAll(source.replace("\n    uuid: 22222222-2222-4222-8222-222222222222", ""))
         rejectAll(source + "\n    skip-cert-verify: true")
         rejectAll(source + "\n    token: synthetic-only", "NodeOptionToken")

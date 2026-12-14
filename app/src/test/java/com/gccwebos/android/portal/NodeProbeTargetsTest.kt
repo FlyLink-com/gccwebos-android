@@ -331,4 +331,46 @@ class NodeProbeTargetsTest {
         assertThrows(CancellationException::class.java) { f.manager.isCurrentNodeProbeTarget(target) }
         f.assertNoWrites()
     }
+
+    @Test fun noticesAndUnsupportedTypesDoNotShiftProbeEndpoints() {
+        // Provider notice (info, kept in choices) and an unsupported type (excluded from choices)
+        // sit before the real nodes, so choice positions differ from raw artifact indexes.
+        val raw = """proxies:
+  - name: 剩余流量：100 GB
+    type: ss
+    server: 192.0.2.99
+    port: 443
+    cipher: aes-128-gcm
+    password: synthetic-only
+  - name: unsupported-a
+    type: vmess
+    server: 192.0.2.98
+    port: 443
+    uuid: 11111111-2222-4333-8444-555555555555
+  - name: node-a
+    type: ss
+    server: 192.0.2.10
+    port: 8443
+    cipher: aes-128-gcm
+    password: synthetic-only
+  - name: node-b
+    type: ss
+    server: 192.0.2.11
+    port: 9443
+    cipher: aes-128-gcm
+    password: synthetic-only
+""".toByteArray()
+        val f = try { Fixture(raw) } finally { raw.fill(0) }
+        assertEquals(3, f.authority.choices.size)
+        assertTrue(f.authority.choices[0].info)
+        val targets = f.manager.captureNodeProbeTargets()
+        assertEquals(listOf("192.0.2.10", "192.0.2.11"), targets.map { it.endpoint })
+        assertEquals(listOf(8443, 9443), targets.map { it.port })
+        assertSame(f.authority.choices[1].selection, targets[0].selection)
+        assertSame(f.authority.choices[2].selection, targets[1].selection)
+        targets.forEach { assertTrue(f.manager.isCurrentNodeProbeTarget(it)) }
+        assertFalse(f.manager.isCurrentNodeProbeTarget(NodeProbeTarget(targets[0].selection,
+            targets[1].endpoint, targets[0].protocol, targets[1].port, targets[0].transport)))
+        f.assertNoWrites()
+    }
 }

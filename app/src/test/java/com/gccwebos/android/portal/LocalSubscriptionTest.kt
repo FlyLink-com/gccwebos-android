@@ -55,6 +55,24 @@ class LocalSubscriptionTest {
         assertTrue(result.hasProfile); assertEquals(LocalSubscriptionStatus.READY, result.status)
         assertEquals("Synthetic local node", result.nodes.single().name)
     }
+    @Test fun hostnameProfileDescribesReadyWithoutConnectionConfigWhenPreparationDisabled() = runTest {
+        // Regression for the debug-only deadlock: describe() used to let the strict
+        // projection throw EndpointHostname for a hostname endpoint, which poisoned the
+        // snapshot (STORAGE_ERROR via the stuck recovery journal) and left every node
+        // row read-only. The endpoint form is a connection-time concern only, so
+        // describe() falls back to the preparation-validated list and the snapshot is
+        // READY with the node selectable; no connection config is produced here.
+        val delivery = Delivery(); val profiles = MemoryLocalProfileStore()
+        val manager = LocalSubscriptionManager(delivery, profiles, SubscriptionSource { error("No network") }, policy, {now})
+        val hostnameYaml = String(yaml).replace("192.0.2.10", "synthetic-endpoint.invalid").toByteArray()
+        val result = manager.remember(hostnameYaml, delivery.value!!.url!!, now.plusSeconds(86400))
+        assertEquals(LocalSubscriptionStatus.READY, result.status)
+        assertTrue(result.hasProfile)
+        assertTrue(result.nodes.single().supported)
+        val restored = manager.restore()
+        assertEquals(LocalSubscriptionStatus.READY, restored.status)
+        assertTrue(restored.nodes.single().supported)
+    }
     @Test fun accountSignoutKeepsCapabilityButConfirmedClearRemovesIt() = runTest {
         val delivery = Delivery(); val profiles = MemoryLocalProfileStore()
         val repo = PortalRepository(object : PortalTransport { override suspend fun request(path: String, body: String?, session: Secret?) = error("No Portal requests") },

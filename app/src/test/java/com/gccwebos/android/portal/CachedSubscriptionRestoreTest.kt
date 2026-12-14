@@ -65,7 +65,7 @@ class CachedSubscriptionRestoreTest {
         assertEquals(0, profiles.saves + profiles.clears)
     }
 
-    @Test fun mixedUnsupportedCacheNeverCreatesASelectableSupportedSubset() = runTest {
+    @Test fun mixedUnsupportedCacheExcludesOnlyTheUnsupportedNode() = runTest {
         val raw = (ss.toString(Charsets.UTF_8) + """  - name: Synthetic unsupported node
     type: vmess
     server: 192.0.2.20
@@ -73,22 +73,27 @@ class CachedSubscriptionRestoreTest {
 """).toByteArray()
         val (manager, _) = manager(raw)
         val restored = manager.restore()
-        assertEquals(LocalSubscriptionStatus.UNSUPPORTED, restored.status)
-        assertEquals(2, restored.nodes.size)
+        assertEquals(LocalSubscriptionStatus.READY, restored.status)
+        assertEquals(1, restored.nodes.size)
         assertTrue(restored.nodes[0].supported)
-        assertFalse(restored.nodes[1].supported)
-        assertTrue(manager.nodeSelectionSnapshot().choices.isEmpty())
+        assertEquals(1, manager.nodeSelectionSnapshot().choices.size)
     }
 
-    @Test fun hostnameCacheRestoresOnlyUnderTheApprovedPreparationFlag() = runTest {
+    @Test fun hostnameCacheRestoresReadyWithoutConnectionConfigWhenPreparationDisabled() = runTest {
+        // Regression for the debug-only deadlock: restore() used to report a cached
+        // hostname profile UNSUPPORTED when hostname preparation was disabled, which
+        // left every node row read-only. The endpoint form is a connection-time
+        // concern only, so the cached profile restores READY with the node selectable;
+        // no connection config is produced from it here.
         val raw = ss.toString(Charsets.UTF_8).replace("192.0.2.10", "edge.example.invalid").toByteArray()
         val (enabled, _) = manager(raw, hostname = true)
         assertEquals(LocalSubscriptionStatus.READY, enabled.restore().status)
         val (disabled, _) = manager(raw, hostname = false)
-        val blocked = disabled.restore()
-        assertEquals(LocalSubscriptionStatus.UNSUPPORTED, blocked.status)
-        assertTrue(blocked.hasProfile && blocked.hasCapability)
-        assertTrue(disabled.nodeSelectionSnapshot().choices.isEmpty())
+        val restored = disabled.restore()
+        assertEquals(LocalSubscriptionStatus.READY, restored.status)
+        assertTrue(restored.hasProfile && restored.hasCapability)
+        assertTrue(restored.nodes.single().supported)
+        assertEquals(1, disabled.nodeSelectionSnapshot().choices.size)
     }
 
     @Test fun durableRevocationAndExpiryStayStrongerThanCachedCompatibility() = runTest {

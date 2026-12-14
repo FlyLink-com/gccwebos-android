@@ -66,11 +66,23 @@ class AndroidConfigAddressPreparer internal constructor(
             currentCoroutineContext().ensureActive()
             if (!reserved.lease.isCurrent() || !reserved.readbackCurrent()) throw PreparationRejected(PreparationFailure.STALE)
             return PreparedAddressConfig(bytes, reserved.lease).also { transferred = true }
-        } catch (_: TimeoutCancellationException) { throw PreparationRejected(PreparationFailure.TIMEOUT) }
+        } catch (_: TimeoutCancellationException) {
+            PrepTrace.mark("address-fail reason=TIMEOUT")
+            throw PreparationRejected(PreparationFailure.TIMEOUT)
+        }
         catch (failure: CancellationException) { throw failure }
-        catch (failure: PreparationRejected) { throw failure }
-        catch (failure: UnsafeProxyConfiguration) { throw failure }
-        catch (_: Exception) { throw PreparationRejected(PreparationFailure.NETWORK) }
+        catch (failure: PreparationRejected) {
+            PrepTrace.markLazy { "address-fail reason=${failure.reason.name}" }
+            throw failure
+        }
+        catch (failure: UnsafeProxyConfiguration) {
+            PrepTrace.markLazy { "address-fail class=UnsafeProxyConfiguration reason=${failure.reason.name}" }
+            throw failure
+        }
+        catch (_: Exception) {
+            PrepTrace.mark("address-fail reason=NETWORK")
+            throw PreparationRejected(PreparationFailure.NETWORK)
+        }
         finally {
             if (!transferred) { projected?.fill(0); network?.close() }
         }

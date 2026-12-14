@@ -266,7 +266,7 @@ class SelectedNodeActivityRecreationTest {
             compose.onNodeWithTag("vpn-connect").performScrollTo().performClick()
             compose.onNodeWithTag("usage-guest-guidance").assertIsDisplayed()
             compose.onNodeWithTag("usage-guest-login").assertIsEnabled()
-            compose.onNodeWithTag("usage-guest-register").assertIsEnabled()
+            compose.onNodeWithTag("usage-guest-register").assertDoesNotExist()
             compose.onNodeWithTag("login-screen").assertDoesNotExist()
             compose.onNodeWithText("取消").performClick()
             compose.onNodeWithTag("usage-guest-guidance").assertDoesNotExist()

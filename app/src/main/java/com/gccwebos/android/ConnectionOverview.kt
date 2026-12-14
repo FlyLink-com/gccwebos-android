@@ -53,6 +53,10 @@ internal data class ConnectionControlState(
     val revision: Long = 0,
     /** Display-only: the node the running session was prepared for. Published only with Connected. */
     val activeNode: com.gccwebos.android.core.PreparedNodeLabel? = null,
+    /** Display-only: the owner is automatically restarting after an unexpected engine stop. */
+    val autoRecovering: Boolean = false,
+    /** Failure subclass enum name only (e.g. NETWORK, STALE); shown with the banner, never free text. */
+    val failureDetail: String? = null,
 )
 
 internal data class ConnectionOverviewPresentation(
@@ -64,7 +68,25 @@ internal data class ConnectionOverviewPresentation(
     val usageText: String = "暂不可用",
     val action: ConnectionPowerAction = ConnectionPowerAction.None,
     val powerLabel: String = "连接暂不可用",
+    /** One actionable sentence under a failure / local-error title; null when nothing is wrong. Display only. */
+    val recoveryHint: String? = null,
 )
+
+/** User-facing next step for a failed connection or unusable local configuration. Pure mapping; never a command. */
+internal fun connectionRecoveryHint(phase: ConnectionPhase, failure: ConnectionFailure?,
+    status: LocalSubscriptionStatus): String? = when (status) {
+    LocalSubscriptionStatus.EXPIRED -> "续费或更新订阅后即可继续连接"
+    LocalSubscriptionStatus.RETRY_REQUIRED -> "请检查网络后，在节点页点「重试」重新加载"
+    LocalSubscriptionStatus.INVALID_LINK -> "订阅链接已失效，请在账户页重新获取订阅"
+    LocalSubscriptionStatus.UNSUPPORTED -> "该配置暂不支持，请更换或重新导入配置"
+    LocalSubscriptionStatus.STORAGE_ERROR -> "请重试；仍失败可重新导入配置或重新登录"
+    else -> if (phase != ConnectionPhase.Failed) null else when (failure) {
+        ConnectionFailure.NetworkUnavailable -> "请检查 Wi-Fi 或移动数据，恢复后点「重试连接」"
+        ConnectionFailure.ResourceUnavailable -> "当前节点暂不可用，请换一个节点或更新订阅后重试"
+        ConnectionFailure.ReadFailed -> "读取配置失败，请在节点页重新加载后重试"
+        ConnectionFailure.Other, null -> "连接意外中断，请点「重试连接」；多次失败可换一个节点"
+    }
+}
 
 /** Account usage is absent: it cannot prove usage belongs to this local capability.
  * READY is configuration evidence only; it can never produce Connecting or Connected.
@@ -104,10 +126,11 @@ internal fun connectionOverviewPresentation(
             LocalSubscriptionStatus.STORAGE_ERROR -> "本地存储异常"
             else -> error("Local error requires an explicit local status")
         }
+        control.autoRecovering && control.phase in setOf(ConnectionPhase.Failed, ConnectionPhase.Connecting) -> "正在自动重连…"
         control.phase == ConnectionPhase.Failed -> when (control.failure) {
             ConnectionFailure.NetworkUnavailable -> "无网络"
             ConnectionFailure.ResourceUnavailable -> "订阅资源不可用"
-            ConnectionFailure.ReadFailed -> "读取失败"
+            ConnectionFailure.ReadFailed -> control.failureDetail?.let { "读取失败（$it）" } ?: "读取失败"
             ConnectionFailure.Other, null -> "连接异常"
         }
         status == LocalSubscriptionStatus.MISSING -> "未配置"
@@ -118,6 +141,7 @@ internal fun connectionOverviewPresentation(
         else -> ""
     }
     val tone = when {
+        control.autoRecovering && !localError -> ConnectionVisualTone.Connecting
         localError || control.phase == ConnectionPhase.Failed -> ConnectionVisualTone.Error
         control.phase == ConnectionPhase.Connecting || control.phase == ConnectionPhase.Disconnecting -> ConnectionVisualTone.Connecting
         control.phase == ConnectionPhase.Connected -> ConnectionVisualTone.Connected
@@ -147,8 +171,10 @@ internal fun connectionOverviewPresentation(
             else -> "连接暂不可用"
         }
     }
+    val recoveryHint = if (localError || control.phase == ConnectionPhase.Failed)
+        connectionRecoveryHint(control.phase, control.failure, status) else null
     return ConnectionOverviewPresentation(status, title, connectionText, tone, countdown,
-        action = action, powerLabel = powerLabel)
+        action = action, powerLabel = powerLabel, recoveryHint = recoveryHint)
 }
 
 /**
@@ -254,7 +280,7 @@ internal fun ConnectionOverview(
     control: ConnectionControlState = ConnectionControlState(),
     onPowerAction: ((ConnectionPowerAction) -> Unit)? = null,
     openRegistration: () -> Unit = openAccount,
-    nowSource: () -> Instant = Instant::now,
+    nowSource: () -> Instant = com.gccwebos.android.time.TrustedClock::now,
     trafficSampler: () -> TrafficCounterSample = ::readAppTrafficCounters,
 ) {
     val snapshot = account.localSubscription
@@ -484,6 +510,8 @@ internal fun ConnectionOverview(
                 else -> null
             }
             ConnectionNotice(account, account.authSessionGeneration, notice)
+            if (notice?.second == "connection-failure" || (notice?.second == "connection-read-error" && localReadRecovery))
+                local.recoveryHint?.let { ConnectionRecoveryHintLine(it) }
             if (preparationRequest?.let(account::isConnectionPreparationPending) == true) TextButton({
                 preparationRequest?.let(account::cancelConnectionPreparation)
                 preparationRequest = null
@@ -520,12 +548,10 @@ internal fun ConnectionOverview(
     }
     if (showGuestChoice && !account.authenticated) AlertDialog(
         modifier = Modifier.testTag("usage-guest-guidance"), onDismissRequest = { showGuestChoice = false },
-        title = { Text("开通飞连VPN") }, text = { Text("登录或注册后查看套餐") },
+        title = { Text("开通飞连VPN") }, text = { Text("登录后查看套餐") },
         confirmButton = { Column {
             TextButton({ showGuestChoice = false; openAccount() }, modifier = Modifier.heightIn(min = 48.dp)
                 .testTag("usage-guest-login")) { Text("登录") }
-            TextButton({ showGuestChoice = false; openRegistration() }, modifier = Modifier.heightIn(min = 48.dp)
-                .testTag("usage-guest-register")) { Text("注册") }
         } }, dismissButton = { TextButton({ showGuestChoice = false }) { Text("取消") } })
 }
 
@@ -700,3 +726,10 @@ internal const val ConnectionBalancedPageFraction = 0.66f
 /** C12: "上次延迟测试" for a real reading, otherwise the neutral "延迟" ("延迟 —" / "延迟 超时"). */
 internal fun connectionNodeLatencyLabel(observation: NodeLatencyObservation?): String =
     if (observation is NodeLatencyObservation.Success) "上次延迟测试" else "延迟"
+
+/** The single actionable line under a connection failure / local error notice. */
+@Composable
+internal fun ConnectionRecoveryHintLine(hint: String) {
+    Text(hint, color = Brand.Muted, fontSize = 12.sp,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp).testTag("connection-recovery-hint"))
+}

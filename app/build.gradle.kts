@@ -94,8 +94,8 @@ android {
 val verifiedConnectionLibraries = tasks.register("verifyConnectionLibraries") {
     doLast {
         val expected = mapOf(
-            "arm64-v8a" to "44548dcdd39375cee90e3d13c2a297d8c26a3e279fd7d2e0ca7f8f06cc0f4b6a",
-            "x86_64" to "519de7684513276fcbb2a304e0d57b761d2b5ac61ff33e8485e1196e835f3c58")
+            "arm64-v8a" to "18279ca4a280bea6daf9b713cbd6c6e294d20d978d42c0d501403a3f5916e0f1",
+            "x86_64" to "fe2cc4bab3274d1c1ae85327f6c5c426c44810680d7cac4e3375a52e97192c65")
         expected.forEach { (abi, digest) ->
             val file = rootProject.file("native/build/jniLibs/$abi/libgccmihomo.so")
             check(file.isFile) { "Materialize verified native libraries before building a release or connection candidate" }

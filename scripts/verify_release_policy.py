@@ -11,8 +11,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 LIBRARIES = {
-    "arm64-v8a": "44548dcdd39375cee90e3d13c2a297d8c26a3e279fd7d2e0ca7f8f06cc0f4b6a",
-    "x86_64": "519de7684513276fcbb2a304e0d57b761d2b5ac61ff33e8485e1196e835f3c58",
+    "arm64-v8a": "18279ca4a280bea6daf9b713cbd6c6e294d20d978d42c0d501403a3f5916e0f1",
+    "x86_64": "fe2cc4bab3274d1c1ae85327f6c5c426c44810680d7cac4e3375a52e97192c65",
 }
 NOTICES = {
     name: "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"

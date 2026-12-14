@@ -12,7 +12,15 @@ class OneClickConfigGateway(private val manager: LocalSubscriptionManager,
     private val files: PreparedConfigStore,
     private val addressPreparer: ConfigAddressPreparer = LiteralConfigAddressPreparer,
     private val chooseUnselected: (List<ConnectionChoice>) -> ConnectionChoice? = { choices -> choices.filterNot { it.info }.randomOrNull() }) : LocalConfigGateway {
-    override suspend fun prepare(intent: SelectionIntent): ConfigPreparation {
+    override suspend fun prepare(intent: SelectionIntent): ConfigPreparation = try {
+        prepareChecked(intent)
+    } catch (failure: Throwable) {
+        // Enum/class only, so a release log names the failing preparation subclass.
+        PrepTrace.markLazy { ReadSummary.failureLine("gateway-fail", failure) }
+        throw failure
+    }
+
+    private suspend fun prepareChecked(intent: SelectionIntent): ConfigPreparation {
         if (intent is SelectionIntent.Selected) return manager.prepare(intent, files, addressPreparer)
         val before = manager.nodeSelectionAttempt()
         before.snapshot.selected?.let { return manager.prepareAtEpoch(SelectionIntent.Selected(it), files, addressPreparer, before.epoch) }

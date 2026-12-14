@@ -10,10 +10,10 @@ import subprocess
 import sys
 from zipfile import ZipFile
 
-SOURCE = '98ffd6bae926e3d5f7c2a60b2b21af1278874436'
-ARTIFACT_ID = 11306235582
-RUN_ID = 37206973354
-ZIP_SHA = '070f3bde1da1812c69b895991db807447fada99e96b63c7222333d5cfa435568'
+SOURCE = '8d80417293787642a1e2916dc4235b0a07072538'
+ARTIFACT_ID = 16599401569
+RUN_ID = 48931485951
+ZIP_SHA = 'bae95449694ce71054f36ad753d0743b3758b87d63bb4886adf0621813d90d63'
 NATIVE_TREE = '6ed53e315bec8516d08d7f6432aa7b24a58492fe'
 LIBRARIES = {
     'arm64-v8a': '2737f327ecdef298907c6d10913eaf71196d6772b7ab2bb10c0ab2d9b1f37463',
@@ -42,7 +42,7 @@ def digest(stream):
 
 def verify_metadata(metadata):
     assert metadata['id'] == ARTIFACT_ID and not metadata['expired']
-    assert metadata['size_in_bytes'] == 209736015 and metadata['digest'] == 'sha256:' + ZIP_SHA
+    assert metadata['size_in_bytes'] == 179745220 and metadata['digest'] == 'sha256:' + ZIP_SHA
     assert metadata['workflow_run']['id'] == RUN_ID and metadata['workflow_run']['head_sha'] == SOURCE
     assert metadata['workflow_run']['repository_id'] == 1393547812
 

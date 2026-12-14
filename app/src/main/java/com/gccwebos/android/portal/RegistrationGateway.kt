@@ -30,9 +30,13 @@ internal fun portalRegistrationRequest(policy: OriginPolicy, path: String, body:
         .header("Cache-Control", "no-store").header("Origin", policy.api.toString()).header("Host", policy.api.host)
         .post(body.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
 }
-/** Construction is inert; the controller's missing legal policy blocks both production actions. */
-internal fun productionRegistrationGateway(): RegistrationGateway = AnonymousRegistrationGateway(
-    HttpsRegistrationTransport(OriginPolicy("https://portal.gccwebos.com", emptySet())))
+/** Registration is closed on the formal backend; production fails closed with no network call. */
+internal fun productionRegistrationGateway(): RegistrationGateway = object : RegistrationGateway {
+    override suspend fun requestEmailVerification(email: String): EmailVerificationReceipt =
+        throw RegistrationFailure(RegistrationFailure.Kind.UNAVAILABLE, false)
+    override suspend fun register(input: RegistrationSubmission): RegistrationReceipt =
+        throw RegistrationFailure(RegistrationFailure.Kind.UNAVAILABLE, false)
+}
 
 internal class HttpsRegistrationTransport(private val policy: OriginPolicy) : RegistrationTransport {
     private val client = OkHttpClient.Builder().cookieJar(CookieJar.NO_COOKIES).cache(null)

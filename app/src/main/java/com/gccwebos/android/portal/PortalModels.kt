@@ -58,20 +58,25 @@ class OriginPolicy(apiOrigin: String, subscriptionOrigins: Set<String>) {
     val api: URI = origin(apiOrigin)
     private val subscriptions = subscriptionOrigins.map(::origin).toSet()
     fun apiUrl(path: String): String {
-        require(path.startsWith("/api/portal/") && !path.contains('#'))
+        // Formal routes are /api/read/v1/* and /api/write/v1/*; the
+        // legacy prefix remains only for internal contract names that
+        // never reach the wire untranslated.
+        require((path.startsWith("/api/read/v1/") || path.startsWith("/api/write/v1/") ||
+            path.startsWith("/api/portal/")) && !path.contains('#'))
         if ('?' in path) {
             // Only audited order-history and wallet-ledger cursor contracts may add query parameters.
-            val ledger = path.substringBefore('?') == "/api/portal/coins/wallet/ledger"
-            require(ledger || path.substringBefore('?') == "/api/portal/commerce/orders")
+            val base = path.substringBefore('?')
+            val ledger = base.endsWith("/wallet/ledger")
+            require(ledger || base.endsWith("/commerce/orders"))
             val timeKey = if (ledger) "afterOccurredAt" else "afterCreatedAt"
             val refKey = if (ledger) "afterEntryRef" else "afterOrderRef"
             val parts = path.substringAfter('?').split('&').map { it.split('=', limit = 2) }
             require(parts.all { it.size == 2 } && parts.map { it[0] }.toSet().size == parts.size)
             val query = parts.associate { it[0] to java.net.URLDecoder.decode(it[1], "UTF-8") }
             require(query.keys == setOf("limit") || query.keys == setOf("limit", timeKey, refKey))
-            require(query["limit"] == "20")
+            require(query["limit"]?.toIntOrNull() in 1..100)
             query[timeKey]?.let { require(Regex("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z").matches(it)); Instant.parse(it) }
-            query[refKey]?.let { require(Regex(if (ledger) "[A-Za-z0-9][A-Za-z0-9._:-]{0,127}" else "[a-z][a-z0-9_]{2,95}").matches(it)) }
+            query[refKey]?.let { require(Regex("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}").matches(it)) }
         }
         return api.resolve(path).toString()
     }

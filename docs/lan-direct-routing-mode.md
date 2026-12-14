@@ -1,6 +1,6 @@
 # LAN DIRECT routing mode
 
-Product-owned routing modes inside the existing select-node → global-proxy shell. Not part of the 0.4.2 signing gate.
+Product-owned routing modes inside the existing select-node → global-proxy shell, redone on current main (2026-12-14).
 
 ## Modes
 

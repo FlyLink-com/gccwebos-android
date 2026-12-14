@@ -166,14 +166,14 @@ internal class ConnectionOwnerService : Service() {
         // Both go through DebugLog, the only logcat path, which redacts every line first.
         PrepTrace.sink = if (BuildConfig.DEBUG) ({ line: String -> DebugLog.i("GCCPrep", line) })
             else ({ line: String -> if (PrepTrace.releaseVisible(line)) DebugLog.releaseDiag(line) })
-        repository = connectionRepository(applicationContext)
+        routingModes = AndroidRoutingModeStore(applicationContext)
+        repository = connectionRepository(applicationContext, routingModes)
         permission = ActivityVpnPermission(applicationContext)
         val directory = File(noBackupFilesDir, "connection-preparation")
         check(directory.isDirectory || directory.mkdirs())
         val files = AtomicPreparedConfigStore(directory)
         preparedFiles = files
         tunnel = AndroidVpnTunnel(applicationContext, binder, connectionNetworkProbe(), files::clear)
-        routingModes = AndroidRoutingModeStore(applicationContext)
         val addresses = if (BuildConfig.CONNECTION_ENDPOINT_HOSTNAME)
             AndroidConfigAddressPreparer(applicationContext, routingModes)
             else LiteralConfigAddressPreparer(routingModes)

@@ -2003,8 +2003,10 @@ class FreshLocalSubscriptionGateway(private val manager: LocalSubscriptionManage
 
 /** Local-only admission. Construction makes no account, device-limit or reset requests. */
 class LocalSubscriptionConfigGateway(private val manager: LocalSubscriptionManager,
-    private val files: PreparedConfigStore) : LocalConfigGateway {
-    override suspend fun prepare(intent: SelectionIntent): ConfigPreparation = manager.prepare(intent, files)
+    private val files: PreparedConfigStore,
+    private val addressPreparer: ConfigAddressPreparer = LiteralConfigAddressPreparer()) : LocalConfigGateway {
+    override suspend fun prepare(intent: SelectionIntent): ConfigPreparation =
+        manager.prepare(intent, files, addressPreparer)
     override fun invalidatePending() = manager.invalidatePending()
     override fun clearPreparedMaterial() = files.clear()
     override fun observeClear(onClear: () -> Unit): Closeable = manager.observeClear(onClear)

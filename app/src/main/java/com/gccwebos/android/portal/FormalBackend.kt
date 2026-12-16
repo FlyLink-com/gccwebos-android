@@ -109,11 +109,17 @@ internal object FormalBackend {
         if (path == "/api/portal/referral/link" && keys.isEmpty()) {
             return Mapped("/api/write/v1/me/referral/link", "{}", "referral-${newKey()}")
         }
-        if (path == "/api/portal/coins/recharge/orders" && keys == setOf("offerRef", "idempotencyKey")) {
+        if (path == "/api/portal/coins/recharge/orders" &&
+            (keys == setOf("offerRef", "idempotencyKey") || keys == setOf("offerRef", "idempotencyKey", "paymentMethod"))) {
             val offerRef = ref("offerRef") ?: return null
             val idempotencyKey = ref("idempotencyKey")?.takeIf { keyPattern.matches(it) } ?: return null
-            return Mapped("/api/write/v1/me/recharge/orders",
-                JSONObject().put("offerRef", offerRef).toString(), idempotencyKey)
+            // Only the two methods the backend accepts; anything else fails closed locally.
+            val paymentMethod = if ("paymentMethod" in keys)
+                (record.opt("paymentMethod") as? String)?.takeIf { it in setOf("alipay", "wechat_pay") } ?: return null
+            else null
+            val mapped = JSONObject().put("offerRef", offerRef)
+            paymentMethod?.let { mapped.put("paymentMethod", it) }
+            return Mapped("/api/write/v1/me/recharge/orders", mapped.toString(), idempotencyKey)
         }
         return null
     }

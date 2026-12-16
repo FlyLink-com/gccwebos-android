@@ -180,6 +180,55 @@ class CommerceJsonTest {
         rejects { CommerceJson.rechargeOrder(mutateRecharge { it.getJSONObject("nextAction").put("type", "deeplink") }) }
     }
 
+    @Test fun aggregateUrlIsRetainedOnlyWhenPinnedAndPreferredWithMethod() {
+        val aggregate = "https://agent-control.flinkvpn.com/pay/recharge/recharge_fixture_order?t=synthetic-token"
+        val withAggregate = CommerceJson.rechargeOrder(mutateRecharge {
+            it.put("paymentMethod", "wechat_pay")
+            it.getJSONObject("nextAction").put("aggregateUrl", aggregate)
+        })
+        val action = requireNotNull(withAggregate.nextAction)
+        assertEquals(aggregate, action.aggregateUrl)
+        assertEquals("$aggregate&m=wechat_pay", action.preferredUrl("wechat_pay"))
+        assertEquals("$aggregate&m=alipay", action.preferredUrl("alipay"))
+        assertFalse(action.toString().contains("synthetic-token"))
+        assertTrue(CommerceJson.trustedAggregateUrl(aggregate))
+        assertTrue(CommerceJson.trustedPaymentEntry("$aggregate&m=wechat_pay", "xsd_v1"))
+        // No aggregate: the gateway url is the entry, unchanged.
+        val plain = requireNotNull(CommerceJson.rechargeOrder(fixture.rechargeOrder).nextAction)
+        assertNull(plain.aggregateUrl)
+        assertEquals(plain.url, plain.preferredUrl("wechat_pay"))
+        // An existing m= is replaced, never duplicated.
+        val preset = PaymentRedirect(plain.url, plain.expiresAt, "$aggregate&m=alipay")
+        assertEquals("$aggregate&m=wechat_pay", preset.preferredUrl("wechat_pay"))
+        // Untrusted aggregate values are dropped (order still parses, gateway url kept), never opened.
+        for (bad in listOf(
+            "http://agent-control.flinkvpn.com/pay/recharge/recharge_fixture_order?t=x",
+            "https://agent-control.flinkvpn.com.evil.invalid/pay/recharge/recharge_fixture_order?t=x",
+            "https://evil.invalid/pay/recharge/recharge_fixture_order?t=x",
+            "https://agent-control.flinkvpn.com/pay/other/recharge_fixture_order?t=x",
+            "https://agent-control.flinkvpn.com/pay/recharge/?t=x",
+            "https://agent-control.flinkvpn.com/pay/recharge/a/b?t=x",
+            "https://agent-control.flinkvpn.com:8443/pay/recharge/recharge_fixture_order?t=x",
+            "https://user@agent-control.flinkvpn.com/pay/recharge/recharge_fixture_order?t=x",
+            "https://agent-control.flinkvpn.com/pay/recharge/recharge_fixture_order?t=x#frag",
+        )) {
+            val parsed = CommerceJson.rechargeOrder(mutateRecharge {
+                it.getJSONObject("nextAction").put("aggregateUrl", bad)
+            })
+            assertNull(bad, requireNotNull(parsed.nextAction).aggregateUrl)
+            assertEquals(plain.url, requireNotNull(parsed.nextAction).preferredUrl("alipay"))
+            assertFalse(bad, CommerceJson.trustedAggregateUrl(bad))
+        }
+        // Null aggregate (optional field present but empty) and unknown extra fields.
+        val nullAggregate = CommerceJson.rechargeOrder(mutateRecharge {
+            it.getJSONObject("nextAction").put("aggregateUrl", JSONObject.NULL)
+        })
+        assertNull(requireNotNull(nullAggregate.nextAction).aggregateUrl)
+        rejects { CommerceJson.rechargeOrder(mutateRecharge {
+            it.getJSONObject("nextAction").put("aggregateUrl", aggregate).put("extra", "x")
+        }) }
+    }
+
     @Test fun unsafeRedirectsNeverReachPaymentNavigation() {
         for (url in listOf(
             "", "http://www.xsd8866.com/pay", "https://www.xsd8866.com.evil.invalid/pay",

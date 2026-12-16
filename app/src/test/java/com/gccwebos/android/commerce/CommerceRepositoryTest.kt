@@ -140,8 +140,10 @@ class CommerceRepositoryTest {
         wire.observer={assertNotNull(repo.pending("recharge"))}
         wire.replies+=WireResponse(201,CommerceFixtures.rechargeOrder);repo.recharge(topup)
         val call=wire.calls.last();assertNull(call.key)
-        assertEquals(setOf("offerRef","idempotencyKey"),JSONObject(call.body!!).keys().asSequence().toSet())
+        assertEquals(setOf("offerRef","idempotencyKey","paymentMethod"),JSONObject(call.body!!).keys().asSequence().toSet())
         assertEquals("operation_fixture",JSONObject(call.body).getString("idempotencyKey"))
+        assertEquals("alipay",JSONObject(call.body).getString("paymentMethod"))
+        assertEquals("alipay",repo.pending("recharge")!!.paymentMethod)
     }
     @Test fun resumeOnlyReadsKnownRechargeAndNeverPaysOrCaptures() = runTest {
         val wire=Wire();val store=Store();val repo=repository(wire,store)
@@ -195,7 +197,28 @@ class CommerceRepositoryTest {
     @Test fun unsupportedPaymentMethodCannotCreateRecharge() = runTest {
         val wire=Wire();val repo=repository(wire,Store())
         try{repo.recharge(topup.copy(paymentMethods=listOf("paypal")));fail()}catch(_:IllegalArgumentException){}
+        try{repo.recharge(topup,"paypal");fail()}catch(_:IllegalArgumentException){}
+        try{repo.recharge(topup.copy(paymentMethods=listOf("alipay")),"wechat_pay");fail()}catch(_:IllegalArgumentException){}
         assertTrue(wire.calls.isEmpty())
+    }
+    @Test fun wechatRechargeSendsMethodAndReplayKeepsIt() = runTest {
+        val wire=Wire();val store=Store();var repo=repository(wire,store)
+        val wechatOrder=JSONObject(CommerceFixtures.rechargeOrder).also {
+            it.getJSONObject("recharge").getJSONObject("order").put("paymentMethod","wechat_pay")
+                .getJSONObject("nextAction")
+                .put("aggregateUrl","https://agent-control.flinkvpn.com/pay/recharge/recharge_fixture_order?t=synthetic")
+        }.toString()
+        wire.replies+=WireResponse(503,"{}")
+        try{repo.recharge(topup,"wechat_pay");fail()}catch(_:CommerceFailure){}
+        assertEquals("wechat_pay",repo.pending("recharge")!!.paymentMethod)
+        repo=repository(wire,store)
+        wire.replies+=WireResponse(201,wechatOrder);val created=repo.retryRecharge()
+        assertEquals("wechat_pay",created.paymentMethod)
+        assertEquals(listOf("wechat_pay","wechat_pay"),
+            wire.calls.map{JSONObject(it.body!!).getString("paymentMethod")})
+        assertEquals(listOf("operation_fixture","operation_fixture"),
+            wire.calls.map{JSONObject(it.body!!).getString("idempotencyKey")})
+        assertTrue(requireNotNull(created.nextAction).preferredUrl("wechat_pay").endsWith("&m=wechat_pay"))
     }
 
     private val planState = """{"current":{"offerRef":"offer_fixture_plan","validUntil":"2026-10-30T00:00:00.000Z"},"pendingSwitch":null,"offers":[

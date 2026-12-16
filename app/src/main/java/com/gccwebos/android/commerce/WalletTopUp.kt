@@ -201,6 +201,24 @@ private fun PaymentMethodMark(method: RechargePaymentMethod) {
         RechargePaymentMethod.Alipay -> Surface(color = Color(0xFFF0F9FF), shape = RoundedCornerShape(9.dp), modifier = Modifier.size(36.dp)) {
             Image(painterResource(R.drawable.brand_alipay), null, modifier = Modifier.padding(4.dp))
         }
+        RechargePaymentMethod.WechatPay -> WechatPayMark(36.dp)
+    }
+}
+
+/** Drawn WeChat-style mark: two overlapping speech bubbles on a green plate. Decorative only. */
+@Composable
+internal fun WechatPayMark(size: Dp) {
+    Surface(color = Color(0xFF07C160), shape = RoundedCornerShape(9.dp), modifier = Modifier.size(size)) {
+        Canvas(Modifier.fillMaxSize().padding(size * 0.14f)) {
+            val w = this.size.width; val h = this.size.height
+            // Back bubble (upper left) and front bubble (lower right), each with two eye dots.
+            drawOval(Color.White, topLeft = Offset(w * .02f, h * .06f), size = Size(w * .66f, h * .52f))
+            drawCircle(Color(0xFF07C160), radius = w * .045f, center = Offset(w * .24f, h * .30f))
+            drawCircle(Color(0xFF07C160), radius = w * .045f, center = Offset(w * .46f, h * .30f))
+            drawOval(Color.White.copy(alpha = .92f), topLeft = Offset(w * .34f, h * .40f), size = Size(w * .64f, h * .50f))
+            drawCircle(Color(0xFF07C160), radius = w * .04f, center = Offset(w * .56f, h * .62f))
+            drawCircle(Color(0xFF07C160), radius = w * .04f, center = Offset(w * .76f, h * .62f))
+        }
     }
 }
 

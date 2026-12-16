@@ -60,6 +60,20 @@ class FormalBackendWiringTest {
         assertEquals("/api/write/v1/me/recharge/orders", recharge.path)
         assertEquals("recharge-key-0000001", recharge.idempotencyKey)
         assertEquals("""{"offerRef":"offer-1"}""", recharge.body)
+        // The chosen method is forwarded; unknown methods / extra keys fail closed.
+        for (method in listOf("alipay", "wechat_pay")) {
+            val mapped = FormalBackend.mapWrite("/api/portal/coins/recharge/orders",
+                """{"offerRef":"offer-1","idempotencyKey":"recharge-key-0000001","paymentMethod":"$method"}""", null)!!
+            assertEquals("/api/write/v1/me/recharge/orders", mapped.path)
+            assertEquals(method, JSONObject(mapped.body!!).getString("paymentMethod"))
+            assertEquals("offer-1", JSONObject(mapped.body).getString("offerRef"))
+        }
+        assertNull(FormalBackend.mapWrite("/api/portal/coins/recharge/orders",
+            """{"offerRef":"offer-1","idempotencyKey":"recharge-key-0000001","paymentMethod":"paypal"}""", null))
+        assertNull(FormalBackend.mapWrite("/api/portal/coins/recharge/orders",
+            """{"offerRef":"offer-1","idempotencyKey":"recharge-key-0000001","paymentMethod":1}""", null))
+        assertNull(FormalBackend.mapWrite("/api/portal/coins/recharge/orders",
+            """{"offerRef":"offer-1","idempotencyKey":"recharge-key-0000001","paymentMethod":"wechat_pay","extra":"x"}""", null))
         assertNull(FormalBackend.mapWrite("/api/portal/resources/current/setup",
             """{"idempotencyKey":"setup-key-000000001"}""", null))
         assertNull(FormalBackend.mapWrite("/api/portal/commerce/orders",

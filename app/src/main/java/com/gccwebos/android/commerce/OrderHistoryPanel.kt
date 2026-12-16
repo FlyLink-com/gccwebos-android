@@ -278,7 +278,7 @@ private fun HistorySummary(tag: String, title: String, amount: String, type: Str
 @Composable
 internal fun PayNowAction(order: RechargeOrder, state: CommerceController, flow: RechargeFlowController, now: Instant) {
     if (state.canOpenPayment(order, now)) {
-        AlipayButton("立即支付", { flow.payNow(order, now) }, enabled = !state.busy,
+        PaymentMethodButton("立即支付", order.paymentMethod, { flow.payNow(order, now) }, enabled = !state.busy,
             modifier = Modifier.fillMaxWidth().testTag("history-pay-${order.orderRef}"))
         flow.error?.takeIf { flow.requestedPaymentFor == null }?.let { SupportingText(it, Modifier.testTag("history-pay-error-${order.orderRef}")) }
         if (flow.requestedPaymentFor == order.orderRef) SupportingText("已打开付款页面；付款结果返回后在此刷新确认。",
@@ -358,7 +358,7 @@ private fun RechargeDetails(value: RechargeOrder) {
     } else if (value.status == "credited") {
         DetailField("到账进度", "已到账", "history-credit-state")
     }
-    DetailField("支付方式", when (value.paymentMethod) { "alipay" -> "支付宝"; "wechat_pay" -> "微信支付"; else -> "PayPal" })
+    DetailField("支付方式", rechargeMethodLabel(value.paymentMethod))
     DetailField("订单有效至", OrderHistoryPresentation.detailTime(value.expiresAt))
     DetailField("创建时间", OrderHistoryPresentation.detailTime(value.createdAt))
     DetailField("更新时间", OrderHistoryPresentation.detailTime(value.updatedAt))

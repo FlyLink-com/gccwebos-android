@@ -269,9 +269,10 @@ internal class CommerceController(private val account: AccountController, privat
         } finally { if (currentOperation()) { pendingPurchase = requireNotNull(repo).pending("purchase") != null; wallet = null } }
     }
     /** [onCreated] runs right after the server's order is installed, still inside the operation (e.g. to open its payment entry). */
-    fun confirmRecharge(offer: RechargeOffer, onCreated: (RechargeOrder) -> Unit = {}) = run {
+    fun confirmRecharge(offer: RechargeOffer, paymentMethod: String = "alipay",
+        onCreated: (RechargeOrder) -> Unit = {}) = run {
         try {
-            val next = requireNotNull(repo).recharge(offer)
+            val next = requireNotNull(repo).recharge(offer, paymentMethod)
             ensureCurrentSession()
             recharge = next
             onCreated(next)
@@ -358,8 +359,10 @@ internal class CommerceController(private val account: AccountController, privat
         else account.commerceSessionIdentity === identity
     /** The current order, or a still-payable unpaid order from 订单明细 (the server list carries the same trusted entry). */
     fun canOpenPayment(order: RechargeOrder, now: Instant) = canOperate() && (recharge == order || rechargeHistory?.contains(order) == true) &&
-        order.paymentMethod == "alipay" && order.adapterKey == "xsd_v1" && order.payableAt(now) &&
-        order.nextAction?.let { CommerceJson.trustedPaymentRedirect(it.url, order.adapterKey) } == true
+        order.paymentMethod in setOf("alipay", "wechat_pay") && order.adapterKey == "xsd_v1" && order.payableAt(now) &&
+        order.nextAction?.let {
+            CommerceJson.trustedPaymentEntry(it.preferredUrl(order.paymentMethod), order.adapterKey)
+        } == true
     fun cannotOpenPayment() { error = "无法打开付款页面，请保留当前订单并稍后查询，不要重复创建充值。" }
     private fun run(action: suspend () -> Unit) {
         if (busy || !canOperate()) return
@@ -770,32 +773,34 @@ private fun localTime(value: Instant) = DateTimeFormatter.ofPattern("yyyy-MM-dd 
 private fun ledgerCoinType(value: String) = catalogCoinTypeLabel(value)
 
 
-/** Original mobile Alipay vector, placed on a light plate within the blue payment action. */
-@Composable
-private fun AlipayBadge() {
-    Surface(color = Brand.SurfaceRaised, shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)) {
-        Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            AlipayMark(48.dp)
-            Column { Text("支付宝支付", style = MaterialTheme.typography.titleMedium); SupportingText("安全便捷的在线支付方式") }
-        }
-    }
-}
+/** Original mobile Alipay vector, placed on a light plate within the payment action. */
 @Composable
 private fun AlipayMark(size: androidx.compose.ui.unit.Dp) {
     Surface(color = androidx.compose.ui.graphics.Color(0xFFF0F9FF), shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp), modifier = Modifier.size(size)) {
         androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(com.gccwebos.android.R.drawable.brand_alipay), null, modifier = Modifier.padding(5.dp))
     }
 }
+
+/** Pay action for an existing order, marked for the method that order was created with. */
 @Composable
-internal fun AlipayButton(text: String, onClick: () -> Unit, enabled: Boolean = true, modifier: Modifier = Modifier) {
+internal fun PaymentMethodButton(text: String, paymentMethod: String, onClick: () -> Unit,
+    enabled: Boolean = true, modifier: Modifier = Modifier) {
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
+    val wechat = paymentMethod == RechargePaymentMethod.WechatPay.wire
     Button(onClick, enabled = enabled, modifier = modifier.fillMaxWidth().heightIn(min = 52.dp),
-        shape = shape, colors = ButtonDefaults.buttonColors(containerColor = Brand.PaymentBlue,
+        shape = shape, colors = ButtonDefaults.buttonColors(
+            containerColor = if (wechat) androidx.compose.ui.graphics.Color(0xFF07C160) else Brand.PaymentBlue,
             contentColor = androidx.compose.ui.graphics.Color.White, disabledContainerColor = Brand.PaymentDisabled,
             disabledContentColor = Brand.PaymentDisabledText)) {
-        AlipayMark(28.dp); Spacer(Modifier.width(10.dp)); Text(text)
+        if (wechat) WechatPayMark(28.dp) else AlipayMark(28.dp)
+        Spacer(Modifier.width(10.dp)); Text(text)
     }
 }
+
+@Composable
+internal fun AlipayButton(text: String, onClick: () -> Unit, enabled: Boolean = true, modifier: Modifier = Modifier) =
+    PaymentMethodButton(text, RechargePaymentMethod.Alipay.wire, onClick, enabled, modifier)
+
 @Composable
 private fun HistoryState(size: Int?, busy: Boolean, label: String = "订单") {
     if (!busy && size == 0) BrandCard {

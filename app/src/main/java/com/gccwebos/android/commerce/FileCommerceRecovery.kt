@@ -18,12 +18,16 @@ internal class FileCommerceRecovery(context: Context) : CommerceRecovery {
             catch (_: java.io.FileNotFoundException) { if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()) throw CommerceFailure("storage"); return null }
         val json = JSONObject(bytes.toString(Charsets.UTF_8))
         return PendingCommerce(json.getString("kind"), if (json.isNull("model")) null else CommerceModel.entries.single { it.wireValue == json.getString("model") },
-            json.getString("inputRef"), json.getString("key"), if(json.isNull("resultRef")) null else json.getString("resultRef")).also { require(it.kind == kind) }
+            json.getString("inputRef"), json.getString("key"), if(json.isNull("resultRef")) null else json.getString("resultRef"),
+            // Records written before the recharge method was kept have no such field.
+            if (!json.has("paymentMethod") || json.isNull("paymentMethod")) null else json.getString("paymentMethod"))
+            .also { require(it.kind == kind) }
     }
     override fun save(binding: String, value: PendingCommerce) {
         val file = file(binding, value.kind)
         val bytes = JSONObject().put("kind", value.kind).put("model", value.model?.wireValue ?: JSONObject.NULL)
-            .put("inputRef", value.inputRef).put("key", value.key).put("resultRef", value.resultRef ?: JSONObject.NULL).toString().toByteArray()
+            .put("inputRef", value.inputRef).put("key", value.key).put("resultRef", value.resultRef ?: JSONObject.NULL)
+            .put("paymentMethod", value.paymentMethod ?: JSONObject.NULL).toString().toByteArray()
         val output = file.startWrite()
         try { output.write(bytes); output.fd.sync(); file.finishWrite(output) }
         catch (error: Exception) { file.failWrite(output); throw error }

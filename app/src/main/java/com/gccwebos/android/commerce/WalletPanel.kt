@@ -98,7 +98,7 @@ internal fun WalletPanel(account: AccountController, state: CommerceController, 
     }
     run {
         val methods = availableRechargeMethods(displayOffers)
-        val method = selectedRechargeMethod?.takeIf { it in methods } ?: methods.firstOrNull()
+        val method = selectedRechargeMethod?.takeIf { it in methods } ?: defaultRechargeMethod(methods)
         val effectiveOffer = effectiveRechargeSelection(displayOffers, selectedRechargeOffer, method,
             defaultAllowed = rechargeDefaultAllowed(initialRechargeDirectory, displayOffers))
         BrandCard(Modifier.testTag("recharge-amount-card"), contentPadding = PaddingValues(12.dp)) {
@@ -123,8 +123,9 @@ internal fun WalletPanel(account: AccountController, state: CommerceController, 
                             row.forEach { offer ->
                                 RechargeAmountTile(offer, selected = effectiveOffer == offer,
                                     enabled = state.rechargeOffersLoaded && !state.busy && state.canOperate() &&
-                                        rechargeOfferPayable(offer, method) && "alipay" in offer.paymentMethods,
-                                    unsupportedNote = if ("alipay" !in offer.paymentMethods) "暂不支持支付宝" else null,
+                                        rechargeOfferPayable(offer, method),
+                                    unsupportedNote = if (!rechargeOfferPayable(offer, method))
+                                        rechargeUnsupportedNote(method) else null,
                                     onClick = { selectedRechargeOffer = offer },
                                     modifier = Modifier.weight(1f).testTag("recharge-select-${offer.offerRef}"))
                             }
@@ -141,11 +142,12 @@ internal fun WalletPanel(account: AccountController, state: CommerceController, 
         }
         val payableSelection = effectiveOffer?.takeIf { selected ->
             state.rechargeOffersLoaded && offersFailure == null && state.rechargeOffers.any { it == selected } &&
-                rechargeOfferPayable(selected, method) && "alipay" in selected.paymentMethods && state.canOperate()
+                rechargeOfferPayable(selected, method) && state.canOperate()
         }
         // One tap: guarded offer check -> idempotent order creation -> in-app payment page (no dialog in between).
         RechargeCheckoutBar(payable = payableSelection?.let(::rechargePriceText),
-            enabled = !state.busy && payableSelection != null, onSubmit = { payableSelection?.let(flow::rechargeNow) })
+            enabled = !state.busy && payableSelection != null && method != null,
+            onSubmit = { val chosen = method; if (chosen != null) payableSelection?.let { flow.rechargeNow(it, chosen) } })
     }
     // Read-only breakdown: a swipe-dismissable bottom sheet over the top-up page (same tags and fields).
     if (balanceDetails && mode == CommerceMode.Wallet) GccSheet(onDismissRequest = { balanceDetails = false },

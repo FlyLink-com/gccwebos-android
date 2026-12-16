@@ -48,7 +48,7 @@ class RechargeFlowControllerTest {
         sessions = MemorySessionStore(), profiles = MemoryLocalProfileStore()), scope).apply { authenticated = true }
 
     private inner class Fixture(scope: CoroutineScope, beforeCreate: suspend () -> Unit = {},
-        opener: ((String) -> Unit)? = null) {
+        opener: ((String) -> Unit)? = null, private val orderBody: String = CommerceFixtures.rechargeOrder) {
         val account = this@RechargeFlowControllerTest.account(scope)
         val recovery = MemoryRecovery()
         val calls = mutableListOf<Call>()
@@ -60,7 +60,7 @@ class RechargeFlowControllerTest {
                     assertNotNull(body); assertNull(key)
                     assertNotNull(recovery.read("synthetic_account", "recharge"))
                     beforeCreate()
-                    WireResponse(201, CommerceFixtures.rechargeOrder)
+                    WireResponse(201, orderBody)
                 }
                 "/api/portal/coins/wallet" -> {
                     assertNull(body); assertNull(key)
@@ -98,7 +98,7 @@ class RechargeFlowControllerTest {
             emptyList(), listOf(offer.copy(offerRef = "recharge_fixture_new")),
             listOf(offer.copy(quoteVersion = 2)), listOf(offer.copy(paidCoinUnits = 11)),
             listOf(offer.copy(amountMinor = 1100)), listOf(offer.copy(currency = "USD")),
-            listOf(offer.copy(currencyExponent = 3)), listOf(offer.copy(paymentMethods = listOf("wechat_pay"))),
+            listOf(offer.copy(currencyExponent = 3)), listOf(offer.copy(paymentMethods = listOf("paypal"))),
         )
         for (replacement in replacements) {
             val fixture = Fixture(this)
@@ -118,7 +118,8 @@ class RechargeFlowControllerTest {
         val pending = requireNotNull(fixture.repo.pending("recharge"))
         assertEquals("synthetic_recharge_key", pending.key); assertNull(pending.resultRef)
         val submitted = JSONObject(requireNotNull(fixture.calls.single().body))
-        assertEquals(setOf("offerRef", "idempotencyKey"), submitted.keys().asSequence().toSet())
+        assertEquals(setOf("offerRef", "idempotencyKey", "paymentMethod"), submitted.keys().asSequence().toSet())
+        assertEquals("alipay", submitted.getString("paymentMethod"))
         assertEquals(offer.offerRef, submitted.getString("offerRef"))
         assertEquals(pending.key, submitted.getString("idempotencyKey"))
         release.complete(Unit); runCurrent()
@@ -209,7 +210,7 @@ class RechargeFlowControllerTest {
             order.copy(nextAction = PaymentRedirect("https://untrusted.invalid/pay", action.expiresAt)),
             order.copy(nextAction = PaymentRedirect("http://www.xsd8866.com/pay", action.expiresAt)),
             order.copy(nextAction = PaymentRedirect("https://www.xsd8866.com/pay#fragment", action.expiresAt)),
-            order.copy(paymentMethod = "wechat_pay"), order.copy(adapterKey = "unknown_adapter"),
+            order.copy(paymentMethod = "paypal"), order.copy(adapterKey = "unknown_adapter"),
             order.copy(status = "payment_verified"),
         )
         for (value in invalid) {
@@ -230,6 +231,49 @@ class RechargeFlowControllerTest {
             fixture.flow.payNow(order, now)
             assertTrue(fixture.opened.isEmpty())
         }
+    }
+
+    @Test fun wechatTapCreatesWechatOrderAndOpensAggregatePageWithMethod() = runTest {
+        val aggregate = "https://agent-control.flinkvpn.com/pay/recharge/recharge_fixture_order?t=synthetic"
+        val body = JSONObject(CommerceFixtures.rechargeOrder).also {
+            it.getJSONObject("recharge").getJSONObject("order").put("paymentMethod", "wechat_pay")
+                .getJSONObject("nextAction").put("aggregateUrl", aggregate)
+        }.toString()
+        val fixture = Fixture(this, orderBody = body)
+        fixture.flow.rechargeNow(offer, RechargePaymentMethod.WechatPay); runCurrent()
+        val submitted = JSONObject(requireNotNull(fixture.calls.single().body))
+        assertEquals("wechat_pay", submitted.getString("paymentMethod"))
+        assertEquals(listOf("$aggregate&m=wechat_pay"), fixture.opened)
+        assertEquals(order.orderRef, fixture.flow.requestedPaymentFor)
+        assertNull(fixture.flow.error)
+        assertEquals("wechat_pay", fixture.repo.pending("recharge")?.paymentMethod)
+    }
+
+    @Test fun serverReturningADifferentMethodThanChosenOpensNothing() = runTest {
+        // Chose WeChat but the created order says Alipay: never open an entry for the wrong method.
+        // (The repository also rejects the mismatch, so no payment entry is installed.)
+        val fixture = Fixture(this)
+        fixture.flow.rechargeNow(offer, RechargePaymentMethod.WechatPay); runCurrent()
+        assertTrue(fixture.opened.isEmpty()); assertNull(fixture.flow.requestedPaymentFor)
+    }
+
+    @Test fun wechatOrderFromOrderDetailsOpensAggregatePageWithMethod() = runTest {
+        val aggregate = "https://agent-control.flinkvpn.com/pay/recharge/recharge_fixture_order?t=synthetic"
+        val wechat = order.copy(paymentMethod = "wechat_pay",
+            nextAction = PaymentRedirect(requireNotNull(order.nextAction).url,
+                requireNotNull(order.nextAction).expiresAt, aggregate))
+        val fixture = Fixture(this)
+        fixture.commerce.rechargeHistory = listOf(wechat)
+        assertTrue(fixture.commerce.canOpenPayment(wechat, now))
+        fixture.flow.payNow(wechat, now)
+        assertEquals(listOf("$aggregate&m=wechat_pay"), fixture.opened)
+        assertTrue(fixture.calls.isEmpty())
+        // Without an aggregate page the gateway url is opened unchanged.
+        val plain = order.copy(paymentMethod = "wechat_pay")
+        val second = Fixture(this)
+        second.commerce.rechargeHistory = listOf(plain)
+        second.flow.payNow(plain, now)
+        assertEquals(listOf(requireNotNull(order.nextAction).url), second.opened)
     }
 
     @Test fun changedGenerationAndDisposedOrFailedOpenerCannotReviveAnything() = runTest {

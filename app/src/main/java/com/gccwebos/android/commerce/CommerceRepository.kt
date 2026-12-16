@@ -10,10 +10,13 @@ import java.util.UUID
 
 /** Only public references, never tokens, payment URLs, quote prices or balances are persisted. */
 data class PendingCommerce(val kind: String, val model: CommerceModel?, val inputRef: String,
-    val key: String, val resultRef: String? = null) {
+    val key: String, val resultRef: String? = null,
+    /** Chosen recharge method, kept so an unknown-outcome replay resubmits the exact same order. */
+    val paymentMethod: String? = null) {
     init {
         require(kind in setOf("purchase", "recharge"))
         require((kind == "purchase") == (model != null))
+        require(paymentMethod == null || (kind == "recharge" && paymentMethod in setOf("alipay", "wechat_pay")))
         listOfNotNull(inputRef, key, resultRef).forEach { require(Regex("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}").matches(it)) }
     }
 }
@@ -116,10 +119,10 @@ class CommerceRepository(private val request: suspend (String, String?, String?)
      * pointer is replaced by the new order. An earlier order stays in the server's 充值记录 and is credited by the server
      * if it is paid anyway; nothing local is needed for that.
      */
-    suspend fun recharge(offer: RechargeOffer): RechargeOrder = mutex.withLock {
-        require("alipay" in offer.paymentMethods)
+    suspend fun recharge(offer: RechargeOffer, paymentMethod: String = "alipay"): RechargeOrder = mutex.withLock {
+        require(paymentMethod in setOf("alipay", "wechat_pay") && paymentMethod in offer.paymentMethods)
         pending("recharge") // An unreadable recovery store still blocks: the new key could not be kept durably.
-        val record = PendingCommerce("recharge", null, offer.offerRef, newKey())
+        val record = PendingCommerce("recharge", null, offer.offerRef, newKey(), paymentMethod = paymentMethod)
         recovery.save(binding, record)
         submitRecharge(record)
     }
@@ -156,9 +159,13 @@ class CommerceRepository(private val request: suspend (String, String?, String?)
         recovery.save(binding, record.copy(resultRef = result.ref)); return result
     }
     private suspend fun submitRecharge(record: PendingCommerce): RechargeOrder {
+        val body = JSONObject().put("offerRef", record.inputRef).put("idempotencyKey", record.key)
+        // Records written before the method was kept replay the legacy body (server default).
+        record.paymentMethod?.let { body.put("paymentMethod", it) }
         val result = CommerceJson.rechargeOrder(call("/api/portal/coins/recharge/orders",
-            JSONObject().put("offerRef", record.inputRef).put("idempotencyKey", record.key).toString(), accepted = setOf(201)))
+            body.toString(), accepted = setOf(201)))
         require(result.offerRef == record.inputRef)
+        require(record.paymentMethod == null || result.paymentMethod == record.paymentMethod)
         recovery.save(binding, record.copy(resultRef = result.orderRef)); return result
     }
     private suspend fun readPurchase(record: PendingCommerce): PurchaseResult = CommerceJson.purchaseResult(

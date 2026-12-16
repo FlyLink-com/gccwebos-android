@@ -5,6 +5,9 @@ import java.net.URI
 /** The only app the payment page hands an Alipay deep link to. Other apps that claim the scheme never get it. */
 internal const val ALIPAY_PACKAGE = "com.eg.android.AlipayGphone"
 
+/** The only app the payment page hands a WeChat deep link to. */
+internal const val WECHAT_PACKAGE = "com.tencent.mm"
+
 /** Why a navigation was refused; only used for the plain-language notice and tests, never logged with a URL. */
 internal enum class BlockReason { OtherOrigin, UnsupportedScheme, MalformedUrl, WrongPackage, InsecureScheme, HopLimit }
 
@@ -15,24 +18,30 @@ internal sealed interface PaymentNavigation {
     /** An Alipay deep link (`alipays:`/`alipay:` URI, already mapped from any `intent:` form) for the Alipay package only. */
     data class Alipay(val uri: String) : PaymentNavigation
 
+    /** A WeChat deep link (`weixin:` URI, already mapped from any `intent:` form) for the WeChat package only. */
+    data class Wechat(val uri: String) : PaymentNavigation
+
     data class Block(val reason: BlockReason) : PaymentNavigation
 }
 
 /**
  * Pure decision table for every navigation the payment page attempts, with one piece of state: the chain of hosts.
  *
- * The page starts at the trusted gateway entry (`CommerceJson.trustedPaymentRedirect` has already pinned it to
- * www.xsd8866.com). That gateway sends every order to a different, rotating third-party https page, so a per-domain allowlist
+ * The page starts at a trusted entry (`CommerceJson.trustedPaymentEntry` has pinned it to the
+ * www.xsd8866.com gateway or the agent-control.flinkvpn.com aggregate page). That gateway sends
+ * every order to a different, rotating third-party https page, so a per-domain allowlist
  * cannot work. Instead the *chain* is trusted, not the hosts: the top-level redirect chain that starts at the gateway may
  * follow https hops to other hosts, subject to
  *  - https only (never http, no mixed content, no SSL-error bypass: those are WebView settings/handlers);
  *  - at most [MAX_HOPS] distinct hosts beyond the gateway (and [MAX_NAVIGATIONS] navigations in total, against loops);
  *  - a hop to a host the chain has not established yet is accepted only when the page moved there by itself (a server
  *    redirect or a script/meta navigation without a user gesture), never because the user tapped a link, except a tap that
- *    goes to Alipay's own domain (alipay.com and its subdomains, https only);
+ *    goes to a known payment domain (alipay.com and its subdomains, the xsd gateway, the
+ *    aggregate page, or WeChat's wx.tenpay.com, https only);
  *  - sub-frames never extend the chain: they may only load established hosts;
  *  - no userinfo, no non-443 port, no IP literal or single-label host, no trailing dot.
- * Alipay deep links are the only thing allowed to leave https, and only for the Alipay package. Nothing here reads, logs
+ * Alipay / WeChat deep links are the only thing allowed to leave https, each only for its own
+ * package. Nothing here reads, logs
  * or stores a URL beyond the call.
  */
 internal class PaymentNavigationPolicy(pinnedUrl: String) {
@@ -59,6 +68,7 @@ internal class PaymentNavigationPolicy(pinnedUrl: String) {
             "https" -> decideHttps(url, mainFrame, redirect, userGesture)
             "http" -> PaymentNavigation.Block(BlockReason.InsecureScheme)
             "alipays", "alipay" -> if (wellFormed(url)) PaymentNavigation.Alipay(url) else PaymentNavigation.Block(BlockReason.MalformedUrl)
+            "weixin" -> if (wellFormed(url)) PaymentNavigation.Wechat(url) else PaymentNavigation.Block(BlockReason.MalformedUrl)
             "intent" -> fromIntentUri(url)
             else -> PaymentNavigation.Block(BlockReason.UnsupportedScheme)
         }
@@ -72,9 +82,11 @@ internal class PaymentNavigationPolicy(pinnedUrl: String) {
         }
         // A host the chain has not reached yet: only the main page, only by itself (redirect or no user tap), only within the cap.
         if (!mainFrame) return PaymentNavigation.Block(BlockReason.OtherOrigin)
-        // The user's own tap may only go on to Alipay's own domain (the gateway page's 唤起支付宝 button opens an alipay.com
-        // link that then hands over to the app); any other tapped exit from the chain is refused.
-        if (userGesture && !redirect && !alipayOwned(host)) return PaymentNavigation.Block(BlockReason.OtherOrigin)
+        // The user's own tap may only go on to a known payment domain (the gateway page's 唤起支付宝
+        // button opens an alipay.com link, the aggregate page's pay button opens the gateway, and a
+        // WeChat cashier may open wx.tenpay.com before handing over to the app); any other tapped
+        // exit from the chain is refused.
+        if (userGesture && !redirect && !knownPaymentHost(host)) return PaymentNavigation.Block(BlockReason.OtherOrigin)
         if (hosts.size - 1 >= MAX_HOPS || ++navigations > MAX_NAVIGATIONS) return PaymentNavigation.Block(BlockReason.HopLimit)
         hosts.add(host)
         return PaymentNavigation.Allow
@@ -82,8 +94,10 @@ internal class PaymentNavigationPolicy(pinnedUrl: String) {
 
     /**
      * `intent://host/path?query#Intent;scheme=alipays;package=com.eg.android.AlipayGphone;end` is Chrome's encoding of a
-     * deep link. It is never passed to `Intent.parseUri` (which could name arbitrary components or selectors); only the
-     * scheme and package are read, and the result is a plain `alipays:` URI for the Alipay package.
+     * deep link (likewise scheme=weixin;package=com.tencent.mm for WeChat). It is never passed to
+     * `Intent.parseUri` (which could name arbitrary components or selectors); only the scheme and
+     * package are read, the package must be the one that scheme belongs to, and the result is a
+     * plain deep-link URI for that package.
      */
     private fun fromIntentUri(url: String): PaymentNavigation {
         val marker = url.indexOf("#Intent;")
@@ -92,24 +106,31 @@ internal class PaymentNavigationPolicy(pinnedUrl: String) {
         // ";scheme=…;package=…;end" with the leading and trailing delimiters shared with the marker removed.
         val parameters = url.substring(marker + "#Intent".length, url.length - ";end".length).split(';').filter { it.isNotEmpty() }
         var scheme: String? = null
+        var pkg: String? = null
         for (parameter in parameters) {
             val eq = parameter.indexOf('=')
             if (eq <= 0) return PaymentNavigation.Block(BlockReason.MalformedUrl)
             val key = parameter.substring(0, eq)
             val value = parameter.substring(eq + 1)
-            when {
-                key == "scheme" -> scheme = value.lowercase()
-                key == "package" -> if (value != ALIPAY_PACKAGE) return PaymentNavigation.Block(BlockReason.WrongPackage)
+            when (key) {
+                "scheme" -> scheme = value.lowercase()
+                "package" -> pkg = value
                 // A browser fallback is parsed away and never followed; any other field (component, selector, action,
-                // category, flags, typed extras) is not something an Alipay hand-off needs.
-                key == "S.browser_fallback_url" -> Unit
+                // category, flags, typed extras) is not something a payment hand-off needs.
+                "S.browser_fallback_url" -> Unit
                 else -> return PaymentNavigation.Block(BlockReason.MalformedUrl)
             }
         }
-        if (scheme != "alipays" && scheme != "alipay") return PaymentNavigation.Block(BlockReason.UnsupportedScheme)
+        val expectedPackage = when (scheme) {
+            "alipays", "alipay" -> ALIPAY_PACKAGE
+            "weixin" -> WECHAT_PACKAGE
+            else -> return PaymentNavigation.Block(BlockReason.UnsupportedScheme)
+        }
+        if (pkg != null && pkg != expectedPackage) return PaymentNavigation.Block(BlockReason.WrongPackage)
         if (!target.startsWith("//") || target.length <= 2) return PaymentNavigation.Block(BlockReason.MalformedUrl)
         val uri = "$scheme:$target"
-        return if (wellFormed(uri)) PaymentNavigation.Alipay(uri) else PaymentNavigation.Block(BlockReason.MalformedUrl)
+        if (!wellFormed(uri)) return PaymentNavigation.Block(BlockReason.MalformedUrl)
+        return if (scheme == "weixin") PaymentNavigation.Wechat(uri) else PaymentNavigation.Alipay(uri)
     }
 
     private fun wellFormed(url: String): Boolean = try { URI(url).scheme != null } catch (_: Exception) { false }
@@ -121,7 +142,8 @@ internal class PaymentNavigationPolicy(pinnedUrl: String) {
             plausibleHostName(host)) host else null
     } catch (_: Exception) { null }
 
-    private fun alipayOwned(host: String) = host == "alipay.com" || host.endsWith(".alipay.com")
+    private fun knownPaymentHost(host: String) = host == "alipay.com" || host.endsWith(".alipay.com") ||
+        host == "www.xsd8866.com" || host == "agent-control.flinkvpn.com" || host == "wx.tenpay.com"
 
     /** A registrable-looking DNS name: labels of letters/digits/hyphen, at least two of them, no IP literal, no trailing dot. */
     private fun plausibleHostName(host: String): Boolean {

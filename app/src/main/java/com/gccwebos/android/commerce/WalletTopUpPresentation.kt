@@ -9,16 +9,34 @@ package com.gccwebos.android.commerce
 enum class RechargePromotion(val label: String) { Value("超值"), Popular("热门推荐") }
 
 /**
- * Payment methods this client can actually complete. The order API (POST
- * /api/portal/coins/recharge/orders) accepts only offerRef + idempotencyKey and the repository
- * requires "alipay", so Alipay is the only selectable method today. Add entries here only
- * together with a real order/handoff path for that method.
+ * Payment methods this client can actually complete. The order API accepts
+ * paymentMethod "alipay" or "wechat_pay" alongside offerRef + idempotencyKey, and both have a
+ * real order/handoff path (aggregate payment page, then the Alipay / WeChat app). Client order
+ * is the default priority: Alipay first, so it stays the default whenever an offer lists it.
+ * Add entries here only together with a real order/handoff path for that method.
  */
 internal enum class RechargePaymentMethod(val wire: String, val title: String, val subtitle: String) {
     Alipay("alipay", "支付宝支付", "安全便捷的在线支付方式"),
+    WechatPay("wechat_pay", "微信支付", "使用微信完成付款"),
 }
 
-internal val ClientRechargePaymentMethods: List<RechargePaymentMethod> = listOf(RechargePaymentMethod.Alipay)
+internal val ClientRechargePaymentMethods: List<RechargePaymentMethod> =
+    listOf(RechargePaymentMethod.Alipay, RechargePaymentMethod.WechatPay)
+
+/** Default method for the methods on offer: Alipay when listed, otherwise the first available. */
+internal fun defaultRechargeMethod(methods: List<RechargePaymentMethod>): RechargePaymentMethod? =
+    methods.firstOrNull()
+
+/** Short customer-facing name for a wire payment method, e.g. in order details. */
+internal fun rechargeMethodLabel(wire: String): String = when (wire) {
+    RechargePaymentMethod.Alipay.wire -> "支付宝"
+    RechargePaymentMethod.WechatPay.wire -> "微信支付"
+    else -> "PayPal"
+}
+
+/** Tile note when an offer cannot be paid with the selected method. */
+internal fun rechargeUnsupportedNote(method: RechargePaymentMethod?): String? =
+    method?.let { "暂不支持" + it.title.removeSuffix("支付") }
 
 /** Methods offered by at least one current server offer AND completable by this client, in client order. */
 internal fun availableRechargeMethods(offers: List<RechargeOffer>,

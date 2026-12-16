@@ -319,12 +319,38 @@ object CommerceJson {
 
     private fun redirect(raw: Any?, adapterKey: String): PaymentRedirect? {
         if (raw == null) return null
-        val value = obj(raw, "type", "url", "expiresAt")
+        // aggregateUrl is optional; any other extra field still fails closed.
+        val fields = objectValue(raw).keys
+        val value = obj(raw, *(if ("aggregateUrl" in fields) arrayOf("type", "url", "expiresAt", "aggregateUrl")
+            else arrayOf("type", "url", "expiresAt")))
         require(value["type"] == "redirect") { "Invalid payment action" }
         val url = value.text("url")
         require(trustedPaymentRedirect(url, adapterKey)) { "Invalid or untrusted payment URL" }
-        return PaymentRedirect(url, time(value["expiresAt"]))
+        // An untrusted aggregate page is dropped, never opened; the gateway url remains usable.
+        val aggregate = (value["aggregateUrl"] as? String)?.takeIf { trustedAggregateUrl(it) }
+        return PaymentRedirect(url, time(value["expiresAt"]), aggregate)
     }
+
+    /**
+     * The aggregate payment page is pinned to our own host and path shape:
+     * https://agent-control.flinkvpn.com/pay/recharge/<ref> (query carries the signed token).
+     * Never trust an API-supplied origin beyond this exact pin.
+     */
+    internal fun trustedAggregateUrl(url: String): Boolean = try {
+        require(url.all { it.code in 0x21..0x7e }) { "Invalid aggregate URL" }
+        val uri = try { URI(url) } catch (_: Exception) { invalid() }
+        require(uri.scheme.equals("https", ignoreCase = true) && uri.rawUserInfo == null && uri.rawFragment == null &&
+            uri.port in setOf(-1, 443) && !uri.isOpaque &&
+            uri.host?.lowercase() == "agent-control.flinkvpn.com" &&
+            Regex("/pay/recharge/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}").matches(uri.rawPath ?: "")) {
+            "Untrusted aggregate URL"
+        }
+        true
+    } catch (_: Exception) { false }
+
+    /** A payment entry the UI may open: the pinned gateway redirect, or the pinned aggregate page. */
+    internal fun trustedPaymentEntry(url: String, adapterKey: String): Boolean =
+        trustedPaymentRedirect(url, adapterKey) || (adapterKey == "xsd_v1" && trustedAggregateUrl(url))
 
     /** The UI opening seam reuses the same pinned-origin rules as API projection validation. */
     internal fun trustedPaymentRedirect(url: String, adapterKey: String): Boolean = try {

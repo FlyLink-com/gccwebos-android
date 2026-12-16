@@ -68,9 +68,26 @@ data class RechargeOffer(
     val promotion: RechargePromotion? = null,
 )
 
-/** Payment URLs must remain transient and must not appear in generated debug strings. */
-class PaymentRedirect(val url: String, val expiresAt: Instant) {
+/**
+ * Payment URLs must remain transient and must not appear in generated debug strings.
+ * [aggregateUrl] is the optional aggregate payment page for this order; when present and
+ * trusted it is preferred over the gateway [url], with the chosen method appended as `m=`.
+ */
+class PaymentRedirect(val url: String, val expiresAt: Instant, val aggregateUrl: String? = null) {
     val type: String get() = "redirect"
+
+    /** The entry to open for [paymentMethod]: trusted aggregate page + `m=<method>`, else [url]. */
+    fun preferredUrl(paymentMethod: String): String {
+        val aggregate = aggregateUrl?.takeIf { CommerceJson.trustedAggregateUrl(it) } ?: return url
+        if (paymentMethod !in setOf("alipay", "wechat_pay")) return url
+        val existing = Regex("([?&])m=[^&]*").find(aggregate)
+        return when {
+            existing != null -> aggregate.replaceRange(existing.range, existing.groupValues[1] + "m=" + paymentMethod)
+            '?' in aggregate -> "$aggregate&m=$paymentMethod"
+            else -> "$aggregate?m=$paymentMethod"
+        }
+    }
+
     override fun toString() = "PaymentRedirect([REDACTED])"
 }
 

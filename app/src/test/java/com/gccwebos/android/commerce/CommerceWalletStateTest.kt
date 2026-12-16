@@ -95,7 +95,7 @@ class CommerceWalletStateTest {
             })
             val offer = CommerceJson.rechargeOffers(CommerceFixtures.rechargeOffers).single()
             state.confirmRecharge(offer); runCurrent(); state.confirmRecharge(offer); runCurrent()
-            assertEquals(1, calls.size); assertEquals(setOf("offerRef", "idempotencyKey"), JSONObject(calls.single().second!!).keys().asSequence().toSet())
+            assertEquals(1, calls.size); assertEquals(setOf("offerRef", "idempotencyKey", "paymentMethod"), JSONObject(calls.single().second!!).keys().asSequence().toSet())
             if (cancelled) job.cancel() else owner.authSessionGeneration++
             release.complete(Unit); runCurrent()
             assertNull(state.recharge); assertNull(state.error); assertFalse(state.busy); assertEquals("synthetic_key", recovery.value!!.key)

@@ -4,10 +4,12 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
-    <!-- The in-app payment page hands Alipay links to the Alipay app only (explicit package, never the
-         system chooser). Package visibility needs these two entries; nothing else is queried. -->
+    <!-- The in-app payment page hands Alipay links to the Alipay app only and WeChat links to the
+         WeChat app only (explicit package, never the system chooser). Package visibility needs
+         these entries; nothing else is queried. -->
     <queries>
         <package android:name="com.eg.android.AlipayGphone" />
+        <package android:name="com.tencent.mm" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.BROWSABLE" />
@@ -17,6 +19,11 @@
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="alipay" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="weixin" />
         </intent>
     </queries>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

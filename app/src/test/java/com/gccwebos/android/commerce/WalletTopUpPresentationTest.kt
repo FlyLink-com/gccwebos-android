@@ -11,11 +11,34 @@ class WalletTopUpPresentationTest {
     private val offers = listOf(offer("coins_10", 10), offer("coins_30", 30), offer("coins_50", 50))
 
     @Test fun onlyClientCompletableMethodsAdvertisedByServerAreListed() {
-        assertEquals(listOf(RechargePaymentMethod.Alipay), availableRechargeMethods(offers))
-        // The server advertises wechat_pay today, but the client has no order path for it.
-        assertEquals(emptyList<RechargePaymentMethod>(), availableRechargeMethods(listOf(offer("w", 10, listOf("wechat_pay")))))
+        // Both methods are completable now; client order keeps Alipay first (the default).
+        assertEquals(listOf(RechargePaymentMethod.Alipay, RechargePaymentMethod.WechatPay),
+            availableRechargeMethods(offers))
+        assertEquals(listOf(RechargePaymentMethod.WechatPay),
+            availableRechargeMethods(listOf(offer("w", 10, listOf("wechat_pay")))))
+        assertEquals(listOf(RechargePaymentMethod.Alipay),
+            availableRechargeMethods(listOf(offer("a", 10, listOf("alipay")))))
+        assertEquals(emptyList<RechargePaymentMethod>(), availableRechargeMethods(listOf(offer("p", 10, listOf("paypal")))))
         assertEquals(emptyList<RechargePaymentMethod>(), availableRechargeMethods(emptyList()))
         assertEquals(emptyList<RechargePaymentMethod>(), availableRechargeMethods(listOf(offer("legacy", 10, emptyList()))))
+        assertEquals(RechargePaymentMethod.Alipay, defaultRechargeMethod(availableRechargeMethods(offers)))
+        assertEquals(RechargePaymentMethod.WechatPay,
+            defaultRechargeMethod(availableRechargeMethods(listOf(offer("w", 10, listOf("wechat_pay"))))))
+        assertNull(defaultRechargeMethod(emptyList()))
+        assertEquals("微信支付", RechargePaymentMethod.WechatPay.title)
+        assertEquals("支付宝", rechargeMethodLabel("alipay"))
+        assertEquals("微信支付", rechargeMethodLabel("wechat_pay"))
+        assertEquals("暂不支持支付宝", rechargeUnsupportedNote(RechargePaymentMethod.Alipay))
+        assertEquals("暂不支持微信", rechargeUnsupportedNote(RechargePaymentMethod.WechatPay))
+        assertNull(rechargeUnsupportedNote(null))
+    }
+
+    @Test fun wechatSelectionPicksFirstWechatPayableOffer() {
+        val mixed = listOf(offer("a", 10, listOf("alipay")), offer("w", 30, listOf("wechat_pay")))
+        assertEquals(mixed[1], effectiveRechargeSelection(mixed, null, RechargePaymentMethod.WechatPay))
+        assertEquals(mixed[0], effectiveRechargeSelection(mixed, null, RechargePaymentMethod.Alipay))
+        assertFalse(rechargeOfferPayable(mixed[0], RechargePaymentMethod.WechatPay))
+        assertTrue(rechargeOfferPayable(mixed[1], RechargePaymentMethod.WechatPay))
     }
 
     @Test fun defaultSelectionIsFirstPayableAndExplicitChoiceWinsWhileCurrent() {

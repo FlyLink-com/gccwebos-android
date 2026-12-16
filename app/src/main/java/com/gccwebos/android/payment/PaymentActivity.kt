@@ -29,9 +29,10 @@ import androidx.activity.enableEdgeToEdge
 import com.gccwebos.android.design.GccTheme
 
 /**
- * Full-screen payment page for the xsd gateway. It loads the already validated, pinned gateway https URL, lets the top-level
- * redirect chain that starts there follow https hops to other hosts (the gateway rotates its cashier page per order; see
- * [PaymentNavigationPolicy] for the caps and rules), and hands `alipays:`/`alipay:`/`intent:` links to the Alipay app only.
+ * Full-screen payment page for the xsd gateway / aggregate page. It loads the already validated, pinned https URL, lets
+ * the top-level redirect chain that starts there follow https hops to other hosts (the gateway rotates its cashier page
+ * per order; see [PaymentNavigationPolicy] for the caps and rules), and hands `alipays:`/`alipay:` links to the Alipay
+ * app only and `weixin:` links to the WeChat app only.
  * No host is shown to the user. It shares no data with the rest of the app: no JavaScript bridge, no file or
  * content access, no persisted cookies, no screenshots, no pop-up windows.
  */
@@ -58,6 +59,7 @@ open class PaymentActivity : ComponentActivity() {
         val url = intent.getStringExtra(PaymentPage.EXTRA_URL)
         if (savedInstanceState != null || url == null || !PaymentPage.accepts(url)) { finish(); return }
         pageUrl = url
+        state.method = PaymentPage.methodOf(url)
         policy = PaymentNavigationPolicy(url)
         val view = createWebView()
         webView = view
@@ -112,6 +114,7 @@ open class PaymentActivity : ComponentActivity() {
                 return when (val decision = policy?.decide(url, mainFrame = false) ?: PaymentNavigation.Block(BlockReason.MalformedUrl)) {
                     PaymentNavigation.Allow -> null
                     is PaymentNavigation.Alipay -> null
+                    is PaymentNavigation.Wechat -> null
                     is PaymentNavigation.Block -> {
                         debugLog("intercept-block reason=${decision.reason} scheme=${request.url.scheme} host=${request.url.host}")
                         if (decision.reason == BlockReason.OtherOrigin) state.blockedOrigin = true
@@ -137,7 +140,12 @@ open class PaymentActivity : ComponentActivity() {
                     }
                     is PaymentNavigation.Alipay -> {
                         debugLog("alipay-handoff gesture=${request.hasGesture()} scheme=${request.url.scheme} fromHost=${view.url?.let { Uri.parse(it).host }}")
-                        handOff(decision.uri); true
+                        handOff(decision.uri, ALIPAY_PACKAGE); true
+                    }
+                    is PaymentNavigation.Wechat -> {
+                        debugLog("wechat-handoff gesture=${request.hasGesture()} scheme=${request.url.scheme} fromHost=${view.url?.let { Uri.parse(it).host }}")
+                        state.method = "wechat_pay"
+                        handOff(decision.uri, WECHAT_PACKAGE); true
                     }
                     is PaymentNavigation.Block -> {
                         debugLog("blocked main=${request.isForMainFrame} redirect=${request.isRedirect} reason=${decision.reason} " +
@@ -193,19 +201,21 @@ open class PaymentActivity : ComponentActivity() {
     /** Debug builds only, tag GCCPay: event kinds, codes and hosts. Never a URL path/query, header, cookie or page text. */
     private fun debugLog(line: String) = com.gccwebos.android.portal.DebugLog.i("GCCPay", line)
 
-    private fun handOff(uri: String) {
+    private fun handOff(uri: String, targetPackage: String) {
         val now = SystemClock.elapsedRealtime()
         lastHandoff?.let { (previous, at) -> if (previous == uri && now - at < 1500) return }
         lastHandoff = uri to now
+        // The debug test activity overrides handoffPackage to capture either hand-off locally.
+        val handoffPackage = if (this.handoffPackage != ALIPAY_PACKAGE) this.handoffPackage else targetPackage
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(handoffPackage)
         try {
             startActivity(intent)
-            state.alipayMissing = false
+            state.appMissing = false
             state.handedOff = true
         } catch (_: ActivityNotFoundException) {
-            state.alipayMissing = true
+            state.appMissing = true
         } catch (_: SecurityException) {
-            state.alipayMissing = true
+            state.appMissing = true
         }
     }
 
@@ -247,7 +257,7 @@ open class PaymentActivity : ComponentActivity() {
 /** Hardened WebView settings, kept in one place so the policy can be read (and asserted) without the Activity. */
 internal object PaymentWebSettings {
     fun apply(settings: WebSettings) {
-        settings.javaScriptEnabled = true // The gateway's own page needs it to start the Alipay hand-off.
+        settings.javaScriptEnabled = true // The gateway's own page needs it to start the payment hand-off.
         settings.domStorageEnabled = false
         settings.allowFileAccess = false
         settings.allowContentAccess = false

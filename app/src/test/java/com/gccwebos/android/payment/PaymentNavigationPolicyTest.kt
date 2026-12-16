@@ -90,7 +90,7 @@ class PaymentNavigationPolicyTest {
         assertEquals(PaymentNavigation.Block(BlockReason.InsecureScheme), policy.decide("http://hop.example.com/", redirect = true))
         for (url in listOf("file:///data/data/com.gccwebos.android/files/x", "content://com.gccwebos.android.updatefiles/x",
             "javascript:alert(1)", "data:text/html,hi", "about:blank", "blob:https://www.xsd8866.com/uuid", "wss://www.xsd8866.com/", "market://details?id=x",
-            "weixin://dl/business", "tel:123", "intent-extra://x")) blocked(url, BlockReason.UnsupportedScheme)
+            "tel:123", "intent-extra://x")) blocked(url, BlockReason.UnsupportedScheme)
         assertEquals(listOf("www.xsd8866.com"), policy.establishedHosts)
     }
 
@@ -129,6 +129,36 @@ class PaymentNavigationPolicyTest {
         assertEquals(PaymentNavigation.Alipay("alipays://platformapi/startapp?appId=1"), policy.decide(fallbackIgnored))
     }
 
+    @Test fun wechatLinksAreHandedOverOnlyToTheWechatPackage() {
+        val link = "weixin://wap/pay?prepayid=synthetic"
+        assertEquals(PaymentNavigation.Wechat(link), policy.decide(link, userGesture = true))
+        assertEquals("com.tencent.mm", WECHAT_PACKAGE)
+        val withPackage = "intent://wap/pay?prepayid=synthetic#Intent;scheme=weixin;package=$WECHAT_PACKAGE;end"
+        assertEquals(PaymentNavigation.Wechat(link), policy.decide(withPackage))
+        val noPackage = "intent://wap/pay?prepayid=synthetic#Intent;scheme=weixin;end"
+        assertEquals(PaymentNavigation.Wechat(link), policy.decide(noPackage))
+        // Cross-package intent encodings are refused in both directions.
+        blocked("intent://wap/pay#Intent;scheme=weixin;package=$ALIPAY_PACKAGE;end", BlockReason.WrongPackage)
+        blocked("intent://platformapi/startapp#Intent;scheme=alipays;package=$WECHAT_PACKAGE;end", BlockReason.WrongPackage)
+        blocked("intent://wap/pay#Intent;scheme=weixin;component=evil.app/.Main;end", BlockReason.MalformedUrl)
+    }
+
+    @Test fun aTapFromTheAggregatePageMayGoToKnownPaymentHostsOnly() {
+        val aggregate = PaymentNavigationPolicy(
+            "https://agent-control.flinkvpn.com/pay/recharge/recharge_fixture?t=synthetic&m=wechat_pay")
+        assertEquals(PaymentNavigation.Allow,
+            aggregate.decide("https://www.xsd8866.com/pay?fixture=synthetic", userGesture = true))
+        assertEquals(PaymentNavigation.Allow,
+            aggregate.decide("https://wx.tenpay.com/cgi-bin/mmpayweb-bin/checkmweb?prepay_id=synthetic", userGesture = true))
+        assertEquals(PaymentNavigation.Allow,
+            aggregate.decide("https://openapi.alipay.com/gateway.do?x=1", userGesture = true))
+        for (url in listOf("https://example.com/", "https://wx.tenpay.com.evil.example/",
+            "https://agent-control.flinkvpn.com.evil.example/pay/recharge/x", "https://evilagent-control.flinkvpn.com/")) {
+            assertEquals(url, PaymentNavigation.Block(BlockReason.OtherOrigin),
+                aggregate.decide(url, userGesture = true))
+        }
+    }
+
     @Test fun hostileIntentLinksAreRejected() {
         blocked("intent://platformapi/startapp#Intent;scheme=alipays;package=evil.app;end", BlockReason.WrongPackage)
         blocked("intent://platformapi/startapp#Intent;scheme=alipays;package=${ALIPAY_PACKAGE}x;end", BlockReason.WrongPackage)
@@ -153,14 +183,29 @@ class PaymentNavigationPolicyTest {
 
     @Test fun launchAcceptsOnlyTheValidatedGatewayRedirect() {
         assertTrue(PaymentPage.accepts("https://www.xsd8866.com/pay/index.html?order=SYNTHETIC"))
+        assertTrue(PaymentPage.accepts(
+            "https://agent-control.flinkvpn.com/pay/recharge/recharge_fixture?t=synthetic&m=wechat_pay"))
+        assertEquals("wechat_pay", PaymentPage.methodOf(
+            "https://agent-control.flinkvpn.com/pay/recharge/recharge_fixture?t=synthetic&m=wechat_pay"))
+        assertEquals("alipay", PaymentPage.methodOf(
+            "https://agent-control.flinkvpn.com/pay/recharge/recharge_fixture?m=alipay&t=synthetic"))
+        assertNull(PaymentPage.methodOf("https://www.xsd8866.com/pay?fixture=synthetic"))
+        assertNull(PaymentPage.methodOf(
+            "https://agent-control.flinkvpn.com/pay/recharge/recharge_fixture?t=synthetic&m=paypal"))
         for (url in listOf(null, "", "http://www.xsd8866.com/pay", "https://www.xsd8866.com.evil.invalid/pay", "https://www.sandbox.paypal.com/pay",
-            "https://www.xsd8866.com/pay#fragment", "https://www.xsd8866.com:8443/pay", "alipays://platformapi/startapp?a=1", "https://127.0.0.1/pay")) {
+            "https://www.xsd8866.com/pay#fragment", "https://www.xsd8866.com:8443/pay", "alipays://platformapi/startapp?a=1", "https://127.0.0.1/pay",
+            "http://agent-control.flinkvpn.com/pay/recharge/recharge_fixture?t=synthetic",
+            "https://agent-control.flinkvpn.com.evil.invalid/pay/recharge/recharge_fixture?t=synthetic",
+            "https://agent-control.flinkvpn.com/pay/other/recharge_fixture?t=synthetic",
+            "https://agent-control.flinkvpn.com/pay/recharge/?t=synthetic")) {
             assertFalse("$url", PaymentPage.accepts(url))
         }
     }
 
     @Test fun noticesNeverShowAUrlOrOrderData() {
-        val copy = listOf(PaymentCopy.Title, PaymentCopy.Loading, PaymentCopy.AlipayMissing, PaymentCopy.HandedOff, PaymentCopy.BlockedOrigin) +
+        val copy = listOf(PaymentCopy.Title, PaymentCopy.Loading, PaymentCopy.AlipayMissing, PaymentCopy.HandedOff, PaymentCopy.BlockedOrigin,
+            PaymentCopy.title("wechat_pay"), PaymentCopy.loading("wechat_pay"),
+            PaymentCopy.appMissing("wechat_pay"), PaymentCopy.handedOff("wechat_pay")) +
             PaymentFailure.entries.map(PaymentCopy::failure)
         for (text in copy) assertFalse(text, Regex("xsd8866|gccwebos|https?:|\\.com", RegexOption.IGNORE_CASE).containsMatchIn(text))
     }

@@ -30,7 +30,7 @@ class WalletTopUpPresentationTest {
         assertEquals("微信支付", rechargeMethodLabel("wechat_pay"))
         assertEquals("暂不支持支付宝", rechargeUnsupportedNote(offers[0], RechargePaymentMethod.Alipay))
         assertEquals("暂不支持微信", rechargeUnsupportedNote(offers[1].copy(paymentMethods = listOf("alipay")), RechargePaymentMethod.WechatPay))
-        assertEquals("微信支付仅支持30/50元", rechargeUnsupportedNote(offers[0], RechargePaymentMethod.WechatPay))
+        assertEquals("微信支付仅支持30/50元，其他金额请使用支付宝。", rechargeUnsupportedNote(offers[0], RechargePaymentMethod.WechatPay))
         assertNull(rechargeUnsupportedNote(offers[0], null))
     }
 

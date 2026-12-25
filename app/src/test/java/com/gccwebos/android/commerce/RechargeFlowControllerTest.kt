@@ -266,7 +266,7 @@ class RechargeFlowControllerTest {
         val fixture = Fixture(this)
         fixture.flow.rechargeNow(offer, RechargePaymentMethod.WechatPay); runCurrent()
         assertTrue(fixture.calls.isEmpty()); assertTrue(fixture.recovery.saved.isEmpty()); assertTrue(fixture.opened.isEmpty())
-        assertEquals("微信支付仅支持30/50元，请选择30元或50元档位。", fixture.flow.error)
+        assertEquals("微信支付仅支持30/50元，其他金额请使用支付宝。", fixture.flow.error)
         // Alipay on the same tier still goes through.
         fixture.flow.rechargeNow(offer, RechargePaymentMethod.Alipay); runCurrent()
         assertEquals(1, fixture.calls.count { it.path == "/api/portal/coins/recharge/orders" })

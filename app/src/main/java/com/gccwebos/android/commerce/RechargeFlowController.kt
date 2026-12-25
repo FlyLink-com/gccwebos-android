@@ -6,7 +6,7 @@ import androidx.compose.runtime.setValue
 import com.gccwebos.android.portal.AccountController
 import java.time.Instant
 
-/** 立即充值 / 立即支付 go straight through: no confirmation or review dialog. The repository owns order creation and durable recovery. */
+/** 卡内渠道支付 / 立即支付 go straight through: no confirmation or review dialog. The repository owns order creation and durable recovery. */
 internal class RechargeFlowController(
     private val account: AccountController,
     private val commerce: CommerceController,
@@ -22,7 +22,7 @@ internal class RechargeFlowController(
     private var disposed = false
 
     /**
-     * 立即充值: the amount the user picked is already on screen (picker + 应付金额 in the checkout bar), so the tap creates the
+     * 立即充值: the amount and channel are on the card the user tapped, so the tap creates the
      * order at once and then opens its payment entry. The offer must still be exactly the one the server listed.
      */
     fun rechargeNow(offer: RechargeOffer, method: RechargePaymentMethod = RechargePaymentMethod.Alipay) {
@@ -30,7 +30,7 @@ internal class RechargeFlowController(
         requestedPaymentFor = null
         if (!currentOffer(offer, method)) {
             error = if (method == RechargePaymentMethod.WechatPay && !rechargeAmountSupported(offer, method))
-                "微信支付仅支持30/50元，请选择30元或50元档位。"
+                WechatRechargeAmountNote
             else "充值档位已更新或暂不可用，请重新读取后选择。"
             return
         }

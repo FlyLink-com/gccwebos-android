@@ -15,9 +15,9 @@ enum class RechargePromotion(val label: String) { Value("超值"), Popular("热�
  * is the default priority: Alipay first, so it stays the default whenever an offer lists it.
  * Add entries here only together with a real order/handoff path for that method.
  */
-internal enum class RechargePaymentMethod(val wire: String, val title: String, val subtitle: String) {
-    Alipay("alipay", "支付宝支付", "安全便捷的在线支付方式"),
-    WechatPay("wechat_pay", "微信支付", "使用微信完成付款"),
+internal enum class RechargePaymentMethod(val wire: String, val title: String, val subtitle: String, val tabTitle: String) {
+    Alipay("alipay", "支付宝支付", "安全便捷的在线支付方式", "支付宝"),
+    WechatPay("wechat_pay", "微信支付", "使用微信完成付款", "微信支付"),
 }
 
 internal val ClientRechargePaymentMethods: List<RechargePaymentMethod> =
@@ -39,7 +39,7 @@ internal fun rechargeMethodLabel(wire: String): String = when (wire) {
  * wechat_pay for every tier. Alipay has no such client-side amount restriction. This is a
  * channel limit, not a price the client invents: the offer's own server amount decides.
  */
-internal const val WechatRechargeAmountNote = "微信支付仅支持30/50元"
+internal const val WechatRechargeAmountNote = "微信支付仅支持30/50元，其他金额请使用支付宝。"
 
 internal fun rechargeAmountSupported(offer: RechargeOffer, method: RechargePaymentMethod?): Boolean {
     if (method != RechargePaymentMethod.WechatPay) return true
@@ -74,7 +74,7 @@ internal fun rechargeOfferPayable(offer: RechargeOffer, method: RechargePaymentM
  * Otherwise the first payable offer (server order, no upsell bias) is pre-selected, but only while
  * [defaultAllowed] — i.e. the directory is still the one first shown on this visit. A changed
  * directory never silently adopts a new price: the user must choose again.
- * Selecting never creates an order; the existing confirmation dialog still gates submission.
+ * Retained as a pure rule for tests; the card checkout pays directly from each card.
  */
 internal fun effectiveRechargeSelection(offers: List<RechargeOffer>, explicit: RechargeOffer?,
     method: RechargePaymentMethod?, defaultAllowed: Boolean = true): RechargeOffer? {

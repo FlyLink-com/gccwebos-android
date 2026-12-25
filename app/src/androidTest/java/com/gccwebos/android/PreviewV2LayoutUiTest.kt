@@ -360,7 +360,7 @@ class PreviewV2LayoutUiTest {
         compose.onNodeWithTag("wallet-paid").assertDoesNotExist()
         val back = reachable("mine-back").assertIsDisplayed()
         assertTrue(back.fetchSemanticsNode().boundsInRoot.height / densityScale >= 48f)
-        reachable("recharge-selected-pay").assertIsDisplayed()
+        reachable("recharge-amount-card").assertIsDisplayed()
         compose.onNodeWithTag("mine-more").assertDoesNotExist()
         reachable("mine-back").performClick()
         reachable("mine-ledger").performClick()

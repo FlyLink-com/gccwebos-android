@@ -1,18 +1,13 @@
 package com.gccwebos.android.commerce
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
@@ -33,13 +28,7 @@ internal fun WalletPanel(account: AccountController, state: CommerceController, 
     val flow = remember(account.authSessionGeneration, state, mode) { RechargeFlowController(account, state) { opener(it) } }
     DisposableEffect(flow) { onDispose { flow.dispose() } }
     var recoveryConfirmation by remember(account.authSessionGeneration, state) { mutableStateOf(false) }
-    // A changed directory/session discards the complete selected quote snapshot, never silently adopts a new price.
-    var selectedRechargeOffer by remember(account.authSessionGeneration, state, state.rechargeOffers, state.currentSession()) {
-        mutableStateOf<RechargeOffer?>(null)
-    }
     var selectedRechargeMethod by remember(account.authSessionGeneration, state) { mutableStateOf<RechargePaymentMethod?>(null) }
-    // First directory loaded on this visit; only it may receive a default highlighted tile.
-    var initialRechargeDirectory by remember(account.authSessionGeneration, state) { mutableStateOf<List<RechargeOffer>?>(null) }
     val displayOwner = account.commerceSessionIdentity ?: account.authSessionGeneration
     var lastDisplayedWallet by remember(state, displayOwner) { mutableStateOf<Wallet?>(null) }
     var lastDisplayedOffers by remember(state, displayOwner) { mutableStateOf<List<RechargeOffer>>(emptyList()) }
@@ -53,8 +42,6 @@ internal fun WalletPanel(account: AccountController, state: CommerceController, 
     SideEffect {
         if (state.currentSession() && state.wallet != null) lastDisplayedWallet = state.wallet
         if (state.currentSession() && state.rechargeOffersLoaded) lastDisplayedOffers = state.rechargeOffers
-        if (state.currentSession() && state.rechargeOffersLoaded && initialRechargeDirectory == null &&
-            state.rechargeOffers.isNotEmpty()) initialRechargeDirectory = state.rechargeOffers
     }
     val walletFailure = state.walletError ?: state.error?.takeIf { !state.walletLoaded && !state.busy }
     val offersFailure = state.rechargeOffersError ?: state.error?.takeIf { !state.rechargeOffersLoaded && !state.busy }
@@ -99,34 +86,38 @@ internal fun WalletPanel(account: AccountController, state: CommerceController, 
     run {
         val methods = availableRechargeMethods(displayOffers)
         val method = selectedRechargeMethod?.takeIf { it in methods } ?: defaultRechargeMethod(methods)
-        val effectiveOffer = effectiveRechargeSelection(displayOffers, selectedRechargeOffer, method,
-            defaultAllowed = rechargeDefaultAllowed(initialRechargeDirectory, displayOffers))
         BrandCard(Modifier.testTag("recharge-amount-card"), contentPadding = PaddingValues(12.dp)) {
-        Text("选择充值额度", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("充值 Coins", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         CommerceReadNotice(state, offersFailure?.takeUnless { state.busy }, "recharge-offers-error")
+        if (methods.isNotEmpty()) {
+            RechargeMethodTabs(methods, method, enabled = !state.busy) { selectedRechargeMethod = it }
+            // WeChat channel limit, stated under the tabs; non-30/50 cards below are greyed out.
+            if (method == RechargePaymentMethod.WechatPay) SupportingText(WechatRechargeAmountNote,
+                Modifier.testTag("recharge-wechat-amount-note"))
+        }
         when {
-            // First read in flight with nothing to show: skeleton tiles; the grid then fades in.
+            // First read in flight with nothing to show: skeleton cards; the grid then fades in.
             displayOffers.isEmpty() && state.busy && offersFailure == null ->
-                SkeletonCards(count = 2, cardHeight = 64.dp, spacing = 10.dp, shape = RoundedCornerShape(16.dp), lines = 1,
+                SkeletonCards(count = 2, cardHeight = 64.dp, spacing = 10.dp, shape = RoundedCornerShape(12.dp), lines = 1,
                     modifier = Modifier.testTag("recharge-offer-skeleton"))
             displayOffers.isEmpty() && (!state.rechargeOffersLoaded || state.busy || offersFailure != null) -> Unit
             displayOffers.isEmpty() -> Text("当前暂无充值档位", modifier = Modifier.testTag("recharge-offers-empty"))
             else -> BoxWithConstraints(Modifier.fillMaxWidth().enterMotion(rememberEnterMotion()).testTag("recharge-offer-grid")) {
-                val columns = when {
-                    LocalDensity.current.fontScale > 1.6f || maxWidth < 230.dp -> 1
-                    LocalDensity.current.fontScale > 1.15f || maxWidth < 280.dp -> 2
-                    else -> 3
-                }
-                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val columns = if (LocalDensity.current.fontScale > 1.6f || maxWidth < 230.dp) 1 else 2
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     displayOffers.chunked(columns).forEach { row ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             row.forEach { offer ->
-                                RechargeAmountTile(offer, selected = effectiveOffer == offer,
-                                    enabled = state.rechargeOffersLoaded && !state.busy && state.canOperate() &&
-                                        rechargeOfferPayable(offer, method),
-                                    unsupportedNote = if (!rechargeOfferPayable(offer, method))
+                                // Pay is live only for the exact server-listed snapshot on screen;
+                                // a retained card during refresh stays visible but cannot create an order.
+                                val payable = state.rechargeOffersLoaded && offersFailure == null && !state.busy &&
+                                    state.canOperate() && state.rechargeOffers.any { it == offer } &&
+                                    rechargeOfferPayable(offer, method)
+                                RechargeOfferCard(offer, method, enabled = payable,
+                                    unsupportedNote = if (!rechargeOfferPayable(offer, method) &&
+                                        !(method == RechargePaymentMethod.WechatPay && !rechargeAmountSupported(offer, method)))
                                         rechargeUnsupportedNote(offer, method) else null,
-                                    onClick = { selectedRechargeOffer = offer },
+                                    onPay = { val chosen = method; if (chosen != null) flow.rechargeNow(offer, chosen) },
                                     modifier = Modifier.weight(1f).testTag("recharge-select-${offer.offerRef}"))
                             }
                             repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
@@ -136,23 +127,6 @@ internal fun WalletPanel(account: AccountController, state: CommerceController, 
             }
         }
         }
-        if (methods.isNotEmpty()) BrandCard(Modifier.testTag("recharge-method-card"), contentPadding = PaddingValues(12.dp)) {
-            Text("支付方式", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            RechargePaymentMethodSelector(methods, method, enabled = !state.busy) { selectedRechargeMethod = it }
-            // WeChat channel limit, stated where the method is chosen; non-30/50 tiles above are disabled.
-            // Switching to WeChat with another tier picked re-selects the first payable tier (30) via
-            // effectiveRechargeSelection, so the checkout bar never shows an amount WeChat cannot take.
-            if (method == RechargePaymentMethod.WechatPay) SupportingText(WechatRechargeAmountNote,
-                Modifier.testTag("recharge-wechat-amount-note"))
-        }
-        val payableSelection = effectiveOffer?.takeIf { selected ->
-            state.rechargeOffersLoaded && offersFailure == null && state.rechargeOffers.any { it == selected } &&
-                rechargeOfferPayable(selected, method) && state.canOperate()
-        }
-        // One tap: guarded offer check -> idempotent order creation -> in-app payment page (no dialog in between).
-        RechargeCheckoutBar(payable = payableSelection?.let(::rechargePriceText),
-            enabled = !state.busy && payableSelection != null && method != null,
-            onSubmit = { val chosen = method; if (chosen != null) payableSelection?.let { flow.rechargeNow(it, chosen) } })
     }
     // Read-only breakdown: a swipe-dismissable bottom sheet over the top-up page (same tags and fields).
     if (balanceDetails && mode == CommerceMode.Wallet) GccSheet(onDismissRequest = { balanceDetails = false },

@@ -91,11 +91,10 @@ class WalletCompactDoubledFontUiTest {
         assertTrue(second.top > first.bottom)
         assertEquals(first.left, second.left, 1f)
         closeDetails()
-        compose.onNodeWithTag("recharge-select-${offer.offerRef}").performScrollTo().performClick()
         compose.onNodeWithTag("recharge-confirm").assertDoesNotExist()
-        // The checkout bar itself is the confirmation: amount and 立即充值 are on screen, and there is no dialog step.
-        compose.onNodeWithTag("recharge-selected-pay").performScrollTo().assertIsDisplayed().assertIsEnabled()
-        compose.onNodeWithTag("recharge-payable-amount").assertTextEquals("应付金额：￥23.45")
+        // The card itself is the confirmation: Coins, CNY amount and the channel pay button, no dialog step.
+        compose.onNodeWithTag("recharge-pay-${offer.offerRef}").performScrollTo().assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithTag("recharge-price-${offer.offerRef}").assertTextEquals("CNY 23.45")
         compose.onNodeWithText("确认充值金额").assertDoesNotExist()
         compose.onNodeWithTag("commerce-refresh").assertDoesNotExist()
         assertNoSideEffects()

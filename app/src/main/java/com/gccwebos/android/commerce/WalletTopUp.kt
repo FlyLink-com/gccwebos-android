@@ -7,22 +7,18 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -42,7 +38,6 @@ import com.gccwebos.android.design.*
 
 private val TopUpGold = Color(0xFFFFD36E)
 private val TopUpGoldDeep = Color(0xFFE79A2B)
-private val TileShape = RoundedCornerShape(16.dp)
 
 /** Standalone navigation bar: back chevron, centred title, optional record link. Never overlaps the brand header. */
 @Composable
@@ -114,83 +109,95 @@ internal fun WalletTopUpBalance(wallet: Wallet?, onDetails: () -> Unit, enabled:
     }
 }
 
-/** Glass amount tile. Selected = neon cyan glow border, faint gradient and a check badge. */
+// Card checkout (2026-12-25 unified design, same structure as mobile): channel tabs on top,
+// two-column tier cards, each card carries its own full-width channel pay button. Light
+// blue-white gradient cards with reduced corner radius sit on the dark wallet surface.
+private val CardInk = Color(0xFF173F4D)
+private val CardMuted = Color(0xFF7A8B99)
+private val CardBorder = Color(0xFFDCEBF2)
+private val CardDisabledInk = Color(0xFF9DB2BE)
+private val AlipayTeal = listOf(Color(0xFF0D93AC), Color(0xFF19B8CC))
+private val WechatGreen = listOf(Color(0xFF07C160), Color(0xFF05A84F))
+private val CardShape = RoundedCornerShape(12.dp)
+private val CardButtonShape = RoundedCornerShape(10.dp)
+
+private fun channelGradient(method: RechargePaymentMethod): List<Color> = when (method) {
+    RechargePaymentMethod.Alipay -> AlipayTeal
+    RechargePaymentMethod.WechatPay -> WechatGreen
+}
+
+/** 支付宝 / 微信支付 channel tabs. Switching only changes which channel each card pays with. */
 @Composable
-internal fun RechargeAmountTile(offer: RechargeOffer, selected: Boolean, enabled: Boolean, unsupportedNote: String?,
-    onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val glow = Brand.Cyan
-    val background = if (selected) Brush.linearGradient(listOf(Brand.Cyan.copy(alpha = .22f), Brand.Blue.copy(alpha = .16f)))
-        else Brush.linearGradient(listOf(Color.White.copy(alpha = .06f), Color.White.copy(alpha = .025f)))
-    Box(modifier
-        .drawBehind {
-            if (selected) {
-                // Soft outer halo: a few widening, fading strokes approximate a neon glow without blur APIs.
-                val radius = 16.dp.toPx()
-                for (i in 1..4) {
-                    val spread = i * 2.dp.toPx()
-                    drawRoundRect(glow.copy(alpha = .16f / i), topLeft = Offset(-spread, -spread),
-                        size = Size(size.width + spread * 2, size.height + spread * 2),
-                        cornerRadius = CornerRadius(radius + spread), style = Stroke(2.dp.toPx()))
-                }
-            }
-        }
-        .clip(TileShape)
-        .background(background)
-        .border(if (selected) 1.5.dp else 1.dp, if (selected) glow else Brand.GlassBorder.copy(alpha = .22f), TileShape)
-        .selectable(selected = selected, role = Role.RadioButton, enabled = enabled, onClick = onClick)
-        .heightIn(min = 72.dp)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(formatCoins(offer.paidCoinUnits), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
-                color = if (enabled) Brand.Text else Brand.DisabledText, textAlign = TextAlign.Center)
-            Text(rechargePriceText(offer), style = MaterialTheme.typography.bodySmall, color = Brand.Cyan, textAlign = TextAlign.Center)
-            rechargeBonusBadge(offer)?.let { badge ->
-                Text(badge, style = MaterialTheme.typography.labelSmall, color = TopUpGold, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.testTag("recharge-bonus-${offer.offerRef}"))
-            }
-            unsupportedNote?.let { SupportingText(it) }
-        }
-        offer.promotion?.let { promotion ->
-            Text(promotion.label, style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, color = Color(0xFF241400),
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.align(Alignment.TopStart)
-                    .background(Brush.horizontalGradient(listOf(TopUpGold, TopUpGoldDeep)), RoundedCornerShape(topStart = 16.dp, bottomEnd = 10.dp))
-                    .padding(horizontal = 7.dp, vertical = 2.dp).testTag("recharge-promotion-${offer.offerRef}"))
-        }
-        if (selected) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(18.dp).clip(CircleShape).background(glow)
-            .testTag("recharge-selected-check-${offer.offerRef}"), contentAlignment = Alignment.Center) {
-            Canvas(Modifier.size(10.dp)) {
-                val w = size.width; val h = size.height; val s = 1.8.dp.toPx()
-                drawLine(Brand.Background, Offset(w * .08f, h * .52f), Offset(w * .40f, h * .82f), s, StrokeCap.Round)
-                drawLine(Brand.Background, Offset(w * .40f, h * .82f), Offset(w * .94f, h * .18f), s, StrokeCap.Round)
+internal fun RechargeMethodTabs(methods: List<RechargePaymentMethod>, selected: RechargePaymentMethod?,
+    enabled: Boolean, onSelect: (RechargePaymentMethod) -> Unit) {
+    Row(Modifier.fillMaxWidth().selectableGroup().testTag("recharge-payment-methods"),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        methods.forEach { method ->
+            val chosen = method == selected
+            Box(Modifier.weight(1f).heightIn(min = 52.dp).clip(CardButtonShape)
+                .background(if (chosen) Brush.horizontalGradient(channelGradient(method))
+                    else Brush.horizontalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFF4FAFC))))
+                .border(1.dp, if (chosen) Color.Transparent else CardBorder, CardButtonShape)
+                .selectable(selected = chosen, enabled = enabled, role = Role.RadioButton,
+                    onClick = { onSelect(method) })
+                .testTag("recharge-method-${method.wire}"),
+                contentAlignment = Alignment.Center) {
+                Text(method.tabTitle, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                    color = if (chosen) Color.White else CardInk)
             }
         }
     }
 }
 
-/** Radio cards for the methods this client can complete; additional methods only need a new enum entry + flow. */
+/**
+ * One tier card: Coins, CNY amount, and a full-width channel pay button. Tapping the button
+ * creates the order for exactly this tier + channel (the flow re-checks the offer snapshot).
+ * Unsupported tiers (e.g. WeChat non-30/50) render greyed with the button disabled.
+ */
 @Composable
-internal fun RechargePaymentMethodSelector(methods: List<RechargePaymentMethod>, selected: RechargePaymentMethod?,
-    enabled: Boolean, onSelect: (RechargePaymentMethod) -> Unit) {
-    Column(Modifier.fillMaxWidth().selectableGroup().testTag("recharge-payment-methods"),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        methods.forEach { method ->
-            val chosen = method == selected
-            Row(Modifier.fillMaxWidth().clip(TileShape)
-                .background(if (chosen) Brand.Cyan.copy(alpha = .10f) else Color.White.copy(alpha = .04f))
-                .border(if (chosen) 1.5.dp else 1.dp, if (chosen) Brand.Cyan else Brand.GlassBorder.copy(alpha = .22f), TileShape)
-                .selectable(selected = chosen, enabled = enabled, role = Role.RadioButton, onClick = { onSelect(method) })
-                .heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 8.dp)
-                .testTag("recharge-method-${method.wire}"),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+internal fun RechargeOfferCard(offer: RechargeOffer, method: RechargePaymentMethod?, enabled: Boolean,
+    unsupportedNote: String?, onPay: () -> Unit, modifier: Modifier = Modifier) {
+    val payable = enabled && method != null
+    Column(modifier.clip(CardShape)
+        .background(Brush.linearGradient(listOf(Color(0xFFFFFFFF), Color(0xFFEAF6FB))))
+        .border(1.dp, CardBorder, CardShape)
+        .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        offer.promotion?.let { promotion ->
+            Text(promotion.label, style = MaterialTheme.typography.labelSmall, fontSize = 10.sp,
+                color = Color(0xFF7A4A0C), fontWeight = FontWeight.Bold,
+                modifier = Modifier.background(Brush.horizontalGradient(listOf(TopUpGold, TopUpGoldDeep)),
+                    RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 2.dp)
+                    .testTag("recharge-promotion-${offer.offerRef}"))
+        }
+        Text(formatCoins(offer.paidCoinUnits), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold,
+            color = if (payable) CardInk else CardDisabledInk, maxLines = 1)
+        Text(formatMoney(offer.amountMinor, offer.currency, offer.currencyExponent),
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (payable) CardMuted else CardDisabledInk, maxLines = 1,
+            modifier = Modifier.testTag("recharge-price-${offer.offerRef}"))
+        rechargeBonusBadge(offer)?.let { badge ->
+            Text(badge, style = MaterialTheme.typography.labelSmall, color = Color(0xFFB7791F),
+                fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("recharge-bonus-${offer.offerRef}"))
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = onPay, enabled = payable, shape = CardButtonShape,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(CardButtonShape)
+                .background(if (payable && method != null) Brush.horizontalGradient(channelGradient(method))
+                    else Brush.horizontalGradient(listOf(Color(0xFFC9D4DB), Color(0xFFC9D4DB))))
+                .testTag("recharge-pay-${offer.offerRef}"),
+            colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White,
+                disabledContainerColor = Color.Transparent, disabledContentColor = Color.White.copy(alpha = .85f)),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) {
+            if (method != null) {
                 PaymentMethodMark(method)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(method.title, style = MaterialTheme.typography.titleSmall, color = Brand.Text)
-                    Text(method.subtitle, style = MaterialTheme.typography.bodySmall, color = Brand.Muted)
-                }
-                RadioButton(selected = chosen, onClick = null, enabled = enabled,
-                    colors = RadioButtonDefaults.colors(selectedColor = Brand.Cyan, unselectedColor = Brand.Muted))
-            }
+                Spacer(Modifier.width(8.dp))
+                Text(method.title, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            } else Text("暂不可用", fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+        unsupportedNote?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = CardMuted,
+                modifier = Modifier.testTag("recharge-unsupported-${offer.offerRef}"))
         }
     }
 }
@@ -205,52 +212,19 @@ private fun PaymentMethodMark(method: RechargePaymentMethod) {
     }
 }
 
-/** Drawn WeChat-style mark: two overlapping speech bubbles on a green plate. Decorative only. */
+/** Drawn WeChat-style mark: two overlapping green speech bubbles on a white plate. Decorative only. */
 @Composable
 internal fun WechatPayMark(size: Dp) {
-    Surface(color = Color(0xFF07C160), shape = RoundedCornerShape(9.dp), modifier = Modifier.size(size)) {
+    Surface(color = Color.White, shape = RoundedCornerShape(9.dp), modifier = Modifier.size(size)) {
         Canvas(Modifier.fillMaxSize().padding(size * 0.14f)) {
             val w = this.size.width; val h = this.size.height
             // Back bubble (upper left) and front bubble (lower right), each with two eye dots.
-            drawOval(Color.White, topLeft = Offset(w * .02f, h * .06f), size = Size(w * .66f, h * .52f))
-            drawCircle(Color(0xFF07C160), radius = w * .045f, center = Offset(w * .24f, h * .30f))
-            drawCircle(Color(0xFF07C160), radius = w * .045f, center = Offset(w * .46f, h * .30f))
-            drawOval(Color.White.copy(alpha = .92f), topLeft = Offset(w * .34f, h * .40f), size = Size(w * .64f, h * .50f))
-            drawCircle(Color(0xFF07C160), radius = w * .04f, center = Offset(w * .56f, h * .62f))
-            drawCircle(Color(0xFF07C160), radius = w * .04f, center = Offset(w * .76f, h * .62f))
-        }
-    }
-}
-
-/** Settlement bar: real payable amount on the left, gradient submit on the right. */
-@Composable
-internal fun RechargeCheckoutBar(payable: String?, enabled: Boolean, onSubmit: () -> Unit) {
-    GlassSurface(Modifier.fillMaxWidth().testTag("recharge-checkout-bar"), shape = RoundedCornerShape(20.dp)) {
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-            val summary: @Composable (Modifier) -> Unit = { modifier ->
-                Text(buildAnnotatedString {
-                    withStyle(SpanStyle(color = Brand.Muted, fontSize = 13.sp)) { append("应付金额：") }
-                    withStyle(SpanStyle(color = Brand.Cyan, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)) { append(payable ?: "—") }
-                }, modifier = modifier.testTag("recharge-payable-amount"))
-            }
-            val submit: @Composable (Modifier) -> Unit = { modifier ->
-                val shape = RoundedCornerShape(24.dp)
-                Button(onClick = onSubmit, enabled = enabled, shape = shape,
-                    modifier = modifier.heightIn(min = 48.dp).clip(shape).background(
-                        if (enabled) Brush.horizontalGradient(listOf(Brand.Cyan, Brand.ActionMiddle, Brand.ActionEnd))
-                        else Brush.horizontalGradient(listOf(Brand.Disabled, Brand.Disabled)))
-                        .testTag("recharge-selected-pay"),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White,
-                        disabledContainerColor = Color.Transparent, disabledContentColor = Brand.DisabledText),
-                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp)) {
-                    Text("立即充值", fontWeight = FontWeight.Bold)
-                }
-            }
-            if (maxWidth < 280.dp || LocalDensity.current.fontScale > 1.3f) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { summary(Modifier.fillMaxWidth()); submit(Modifier.fillMaxWidth()) }
-            } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                summary(Modifier.weight(1f)); submit(Modifier)
-            }
+            drawOval(Color(0xFF07C160), topLeft = Offset(w * .02f, h * .06f), size = Size(w * .66f, h * .52f))
+            drawCircle(Color.White, radius = w * .045f, center = Offset(w * .24f, h * .30f))
+            drawCircle(Color.White, radius = w * .045f, center = Offset(w * .46f, h * .30f))
+            drawOval(Color(0xFF07C160).copy(alpha = .92f), topLeft = Offset(w * .34f, h * .40f), size = Size(w * .64f, h * .50f))
+            drawCircle(Color.White, radius = w * .04f, center = Offset(w * .56f, h * .62f))
+            drawCircle(Color.White, radius = w * .04f, center = Offset(w * .76f, h * .62f))
         }
     }
 }

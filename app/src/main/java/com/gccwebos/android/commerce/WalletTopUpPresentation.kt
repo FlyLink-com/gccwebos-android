@@ -34,18 +34,40 @@ internal fun rechargeMethodLabel(wire: String): String = when (wire) {
     else -> "PayPal"
 }
 
-/** Tile note when an offer cannot be paid with the selected method. */
-internal fun rechargeUnsupportedNote(method: RechargePaymentMethod?): String? =
-    method?.let { "暂不支持" + it.title.removeSuffix("支付") }
+/**
+ * The WeChat channel only accepts fixed CNY 30 / CNY 50 orders, even when the server lists
+ * wechat_pay for every tier. Alipay has no such client-side amount restriction. This is a
+ * channel limit, not a price the client invents: the offer's own server amount decides.
+ */
+internal const val WechatRechargeAmountNote = "微信支付仅支持30/50元"
 
-/** Methods offered by at least one current server offer AND completable by this client, in client order. */
+internal fun rechargeAmountSupported(offer: RechargeOffer, method: RechargePaymentMethod?): Boolean {
+    if (method != RechargePaymentMethod.WechatPay) return true
+    if (offer.currency != "CNY" || offer.currencyExponent !in 0..9) return false
+    var scale = 1L
+    repeat(offer.currencyExponent) { scale *= 10L }
+    return offer.amountMinor == 30L * scale || offer.amountMinor == 50L * scale
+}
+
+/** Tile note when an offer cannot be paid with the selected method. */
+internal fun rechargeUnsupportedNote(offer: RechargeOffer, method: RechargePaymentMethod?): String? = when {
+    method == null -> null
+    method == RechargePaymentMethod.WechatPay && !rechargeAmountSupported(offer, method) ->
+        WechatRechargeAmountNote
+    else -> "暂不支持" + method.title.removeSuffix("支付")
+}
+
+/** Methods payable for at least one current server offer AND completable by this client, in client order. */
 internal fun availableRechargeMethods(offers: List<RechargeOffer>,
     client: List<RechargePaymentMethod> = ClientRechargePaymentMethods): List<RechargePaymentMethod> =
-    client.filter { method -> offers.any { method.wire in it.paymentMethods } }
+    client.filter { method -> offers.any { rechargeOfferPayable(it, method) } }
 
-/** An offer is payable with [method] only when the server lists that method for it. */
+/**
+ * An offer is payable with [method] only when the server lists that method for it and the
+ * channel accepts its amount (WeChat: CNY 30 / 50 only; Alipay: every server tier).
+ */
 internal fun rechargeOfferPayable(offer: RechargeOffer, method: RechargePaymentMethod?): Boolean =
-    method != null && method.wire in offer.paymentMethods
+    method != null && method.wire in offer.paymentMethods && rechargeAmountSupported(offer, method)
 
 /**
  * Highlighted tile: an explicit user choice wins while it is still a current, payable offer.

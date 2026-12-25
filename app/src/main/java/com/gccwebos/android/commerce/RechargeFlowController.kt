@@ -29,7 +29,9 @@ internal class RechargeFlowController(
         if (!ready()) return
         requestedPaymentFor = null
         if (!currentOffer(offer, method)) {
-            error = "充值档位已更新或暂不可用，请重新读取后选择。"
+            error = if (method == RechargePaymentMethod.WechatPay && !rechargeAmountSupported(offer, method))
+                "微信支付仅支持30/50元，请选择30元或50元档位。"
+            else "充值档位已更新或暂不可用，请重新读取后选择。"
             return
         }
         error = null
@@ -87,6 +89,6 @@ internal class RechargeFlowController(
         !account.foregroundCheckPending && !commerce.busy
 
     private fun currentOffer(offer: RechargeOffer, method: RechargePaymentMethod) = commerce.rechargeOffersLoaded &&
-        method.wire in offer.paymentMethods &&
+        rechargeOfferPayable(offer, method) &&
         commerce.rechargeOffers.any { it == offer }
 }

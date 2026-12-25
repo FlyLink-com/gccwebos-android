@@ -48,7 +48,8 @@ class RechargeFlowControllerTest {
         sessions = MemorySessionStore(), profiles = MemoryLocalProfileStore()), scope).apply { authenticated = true }
 
     private inner class Fixture(scope: CoroutineScope, beforeCreate: suspend () -> Unit = {},
-        opener: ((String) -> Unit)? = null, private val orderBody: String = CommerceFixtures.rechargeOrder) {
+        opener: ((String) -> Unit)? = null, private val orderBody: String = CommerceFixtures.rechargeOrder,
+        offers: List<RechargeOffer>? = null) {
         val account = this@RechargeFlowControllerTest.account(scope)
         val recovery = MemoryRecovery()
         val calls = mutableListOf<Call>()
@@ -70,7 +71,7 @@ class RechargeFlowControllerTest {
             }
         }, recovery, "synthetic_account", { now }, { "synthetic_recharge_key" })
         val commerce = CommerceController(account, scope, recovery, initialRepository = repo).apply {
-            rechargeOffers = listOf(offer)
+            rechargeOffers = offers ?: listOf(offer)
             rechargeOffersLoaded = true
         }
         val flow = RechargeFlowController(account, commerce, clock = { now }, opener = opener ?: { opened += it })
@@ -235,12 +236,14 @@ class RechargeFlowControllerTest {
 
     @Test fun wechatTapCreatesWechatOrderAndOpensAggregatePageWithMethod() = runTest {
         val aggregate = "https://agent-control.flinkvpn.com/pay/recharge/recharge_fixture_order?t=synthetic"
+        val wechatOffer = offer.copy(paidCoinUnits = 30, amountMinor = 3000)
         val body = JSONObject(CommerceFixtures.rechargeOrder).also {
             it.getJSONObject("recharge").getJSONObject("order").put("paymentMethod", "wechat_pay")
+                .put("expectedPaidCoinUnits", 30).put("amountMinor", 3000)
                 .getJSONObject("nextAction").put("aggregateUrl", aggregate)
         }.toString()
-        val fixture = Fixture(this, orderBody = body)
-        fixture.flow.rechargeNow(offer, RechargePaymentMethod.WechatPay); runCurrent()
+        val fixture = Fixture(this, orderBody = body, offers = listOf(wechatOffer))
+        fixture.flow.rechargeNow(wechatOffer, RechargePaymentMethod.WechatPay); runCurrent()
         val submitted = JSONObject(requireNotNull(fixture.calls.single().body))
         assertEquals("wechat_pay", submitted.getString("paymentMethod"))
         assertEquals(listOf("$aggregate&m=wechat_pay"), fixture.opened)
@@ -252,9 +255,22 @@ class RechargeFlowControllerTest {
     @Test fun serverReturningADifferentMethodThanChosenOpensNothing() = runTest {
         // Chose WeChat but the created order says Alipay: never open an entry for the wrong method.
         // (The repository also rejects the mismatch, so no payment entry is installed.)
+        val wechatOffer = offer.copy(paidCoinUnits = 30, amountMinor = 3000)
+        val fixture = Fixture(this, offers = listOf(wechatOffer))
+        fixture.flow.rechargeNow(wechatOffer, RechargePaymentMethod.WechatPay); runCurrent()
+        assertTrue(fixture.opened.isEmpty()); assertNull(fixture.flow.requestedPaymentFor)
+    }
+
+    @Test fun wechatOnANon30Or50TierCreatesNothingAndSaysWhy() = runTest {
+        // The 10 tier lists wechat_pay on the server, but the channel only takes 30/50.
         val fixture = Fixture(this)
         fixture.flow.rechargeNow(offer, RechargePaymentMethod.WechatPay); runCurrent()
-        assertTrue(fixture.opened.isEmpty()); assertNull(fixture.flow.requestedPaymentFor)
+        assertTrue(fixture.calls.isEmpty()); assertTrue(fixture.recovery.saved.isEmpty()); assertTrue(fixture.opened.isEmpty())
+        assertEquals("微信支付仅支持30/50元，请选择30元或50元档位。", fixture.flow.error)
+        // Alipay on the same tier still goes through.
+        fixture.flow.rechargeNow(offer, RechargePaymentMethod.Alipay); runCurrent()
+        assertEquals(1, fixture.calls.count { it.path == "/api/portal/coins/recharge/orders" })
+        assertEquals(1, fixture.opened.size); assertNull(fixture.flow.error)
     }
 
     @Test fun wechatOrderFromOrderDetailsOpensAggregatePageWithMethod() = runTest {

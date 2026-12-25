@@ -199,17 +199,22 @@ class CommerceRepositoryTest {
         try{repo.recharge(topup.copy(paymentMethods=listOf("paypal")));fail()}catch(_:IllegalArgumentException){}
         try{repo.recharge(topup,"paypal");fail()}catch(_:IllegalArgumentException){}
         try{repo.recharge(topup.copy(paymentMethods=listOf("alipay")),"wechat_pay");fail()}catch(_:IllegalArgumentException){}
-        assertTrue(wire.calls.isEmpty())
+        // WeChat channel takes CNY 30/50 only: the 10 tier never creates a WeChat order,
+        // while Alipay on the same tier is unaffected (covered by the recharge tests above).
+        try{repo.recharge(topup,"wechat_pay");fail()}catch(_:IllegalArgumentException){}
+        assertTrue(wire.calls.isEmpty());assertNull(repo.pending("recharge"))
     }
     @Test fun wechatRechargeSendsMethodAndReplayKeepsIt() = runTest {
         val wire=Wire();val store=Store();var repo=repository(wire,store)
+        val wechatOffer=topup.copy(paidCoinUnits=30,amountMinor=3000)
         val wechatOrder=JSONObject(CommerceFixtures.rechargeOrder).also {
             it.getJSONObject("recharge").getJSONObject("order").put("paymentMethod","wechat_pay")
+                .put("expectedPaidCoinUnits",30).put("amountMinor",3000)
                 .getJSONObject("nextAction")
                 .put("aggregateUrl","https://agent-control.flinkvpn.com/pay/recharge/recharge_fixture_order?t=synthetic")
         }.toString()
         wire.replies+=WireResponse(503,"{}")
-        try{repo.recharge(topup,"wechat_pay");fail()}catch(_:CommerceFailure){}
+        try{repo.recharge(wechatOffer,"wechat_pay");fail()}catch(_:CommerceFailure){}
         assertEquals("wechat_pay",repo.pending("recharge")!!.paymentMethod)
         repo=repository(wire,store)
         wire.replies+=WireResponse(201,wechatOrder);val created=repo.retryRecharge()

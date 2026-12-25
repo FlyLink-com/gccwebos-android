@@ -1,6 +1,6 @@
 # 应用内付款页（支付宝 / 微信支付）
 
-钱包充值可在支付宝与微信支付之间切换（按服务器 offers 的 `paymentMethods` 过滤，默认支付宝）；下单带 `paymentMethod`，付款入口优先用后端返回的聚合页 `aggregateUrl`（钉死 `https://agent-control.flinkvpn.com/pay/recharge/<ref>`，打开时追加 `m=<method>`），没有聚合页时用网关 `url`。回调、轮询不变。
+钱包充值可在支付宝与微信支付之间切换（按服务器 offers 的 `paymentMethods` 过滤，默认支付宝）；微信渠道只接受 30/50 元固定金额，选微信时非 30/50 档位不可选并提示「微信支付仅支持30/50元」，已选其他档位切到微信自动改选 30 元档，支付宝各档不受影响，下单层同样拦截非 30/50 的微信新订单；下单带 `paymentMethod`，付款入口优先用后端返回的聚合页 `aggregateUrl`（钉死 `https://agent-control.flinkvpn.com/pay/recharge/<ref>`，打开时追加 `m=<method>`），没有聚合页时用网关 `url`。回调、轮询不变。
 
 ## 做了什么
 

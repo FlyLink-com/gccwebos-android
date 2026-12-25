@@ -92,6 +92,26 @@ class WalletTopUpPresentationTest {
         assertFalse(rechargeDefaultAllowed(offers, repriced))
     }
 
+    @Test fun tierSelectionIsChannelIndependentAndWechatFallsBackToAlipay() {
+        val tiers = listOf(10L, 30L, 50L, 100L, 200L, 300L).map { offer("coins_$it", it) }
+        // Default pick is the first tier; an explicit pick wins while current.
+        assertEquals(tiers[0], effectiveRechargeTierSelection(tiers, null))
+        assertEquals(tiers[3], effectiveRechargeTierSelection(tiers, tiers[3]))
+        // Changed directory: no silent default, explicit current pick still honoured.
+        assertNull(effectiveRechargeTierSelection(tiers, null, defaultAllowed = false))
+        assertEquals(tiers[3], effectiveRechargeTierSelection(tiers, tiers[3], defaultAllowed = false))
+        // A tier no client channel can pay is never picked.
+        val dead = listOf(offer("p", 10, listOf("paypal")), offer("a", 30, listOf("alipay")))
+        assertEquals(dead[1], effectiveRechargeTierSelection(dead, dead[0]))
+        // Channel resolution: WeChat stays on 30/50, falls back to Alipay elsewhere.
+        assertEquals(RechargePaymentMethod.WechatPay, resolveRechargeMethod(tiers[1], RechargePaymentMethod.WechatPay))
+        assertEquals(RechargePaymentMethod.WechatPay, resolveRechargeMethod(tiers[2], RechargePaymentMethod.WechatPay))
+        assertEquals(RechargePaymentMethod.Alipay, resolveRechargeMethod(tiers[3], RechargePaymentMethod.WechatPay))
+        assertEquals(RechargePaymentMethod.Alipay, resolveRechargeMethod(tiers[0], null))
+        assertNull(resolveRechargeMethod(null, RechargePaymentMethod.WechatPay))
+        assertNull(resolveRechargeMethod(dead[0], RechargePaymentMethod.Alipay))
+    }
+
     @Test fun bonusAndPromotionAppearOnlyWhenServerDataProvidesThem() {
         assertNull(rechargeBonusBadge(offer("x", 100)))
         assertNull(rechargeBonusBadge(offer("x", 100, bonus = 0)))

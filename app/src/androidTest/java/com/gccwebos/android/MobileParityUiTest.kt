@@ -566,14 +566,16 @@ class MobileParityUiTest {
         compose.onNodeWithTag("nav-Profile").performClick()
         compose.onNodeWithTag("mine-recharge").performScrollTo().performClick()
         compose.onNodeWithTag("recharge-select-recharge_synthetic").performScrollTo().assertIsDisplayed()
-        // Card checkout: Alipay tab selected by default; the tier card carries its own pay button.
-        compose.onNodeWithTag("recharge-method-alipay").assertIsSelected()
-        compose.onNodeWithTag("recharge-pay-recharge_synthetic").assertIsEnabled()
+        // Six-tier + bottom settlement: tier pre-selected, Alipay-only catalog shows
+        // no channel switch, and the settlement capsule pays the picked tier.
+        compose.onNodeWithTag("recharge-select-recharge_synthetic").assertIsSelected()
+        compose.onNodeWithTag("recharge-payment-methods").assertDoesNotExist()
+        compose.onNodeWithTag("recharge-submit").assertIsEnabled()
         compose.onNodeWithTag("recharge-pay").assertDoesNotExist()
         compose.onNodeWithTag("payment-open-confirm").assertDoesNotExist()
         capture("synthetic-alipay-recharge")
         compose.onNodeWithTag("recharge-price-recharge_synthetic").assertTextEquals("CNY 100.00")
-        compose.onNodeWithTag("recharge-pay-recharge_synthetic").assertIsEnabled().performScrollTo()
+        compose.onNodeWithTag("recharge-submit").assertIsEnabled().performScrollTo()
         compose.onNodeWithText("确认充值金额").assertDoesNotExist()
         compose.onNodeWithTag("recharge-confirm").assertDoesNotExist()
         compose.onNodeWithTag("recharge-pay").assertDoesNotExist()

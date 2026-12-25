@@ -63,7 +63,7 @@ class WalletRechargeUiTest {
         compose.onNodeWithTag("recharge-offers-unread").assertDoesNotExist()
         compose.onNodeWithTag("recharge-offers-empty").assertDoesNotExist()
         compose.onNodeWithTag("commerce-refresh").assertDoesNotExist()
-        compose.onNodeWithTag("recharge-pay-${offer.offerRef}").assertDoesNotExist()
+        compose.onNodeWithTag("recharge-submit").assertDoesNotExist()
         compose.runOnIdle { state.walletError = "合成余额读取失败"; state.rechargeOffersError = "合成档位读取失败" }
         compose.onNodeWithTag("wallet-error").assertTextEquals("合成余额读取失败")
         compose.onNodeWithTag("recharge-offers-error").assertExists()
@@ -75,15 +75,25 @@ class WalletRechargeUiTest {
         compose.onNodeWithTag("recharge-offers-empty").assertExists()
         compose.runOnIdle { assertTrue(calls.isEmpty()); assertTrue(opened.isEmpty()) }
     }
-    @Test fun aChangedOfferSnapshotShowsTheNewAmountOnTheCardAndNoDialog() {
+    @Test fun aChangedOfferSnapshotShowsTheNewAmountAndNeedsAReselectBeforePaying() {
         launch(fontScale = 2f) { rechargeOffers = listOf(offer); rechargeOffersLoaded = true }
         compose.onNodeWithText("73 Coins").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("recharge-pay-${offer.offerRef}").performScrollTo().assertIsEnabled()
-        // The directory changes (price moved): the card now shows the new amount on its face,
-        // and only tapping that card (with the new amount visible) can create an order.
+        // First directory: the tier is pre-selected and the settlement bar can pay it.
+        compose.onNodeWithTag("recharge-select-${offer.offerRef}").performScrollTo().assertIsSelected()
+        compose.onNodeWithTag("recharge-payable").assertTextEquals("￥23.45")
+        compose.onNodeWithTag("recharge-arrival").assertTextEquals("73 Coins")
+        compose.onNodeWithTag("recharge-submit").performScrollTo().assertIsEnabled()
+        // The directory changes (price moved): the card shows the new amount, but the
+        // selection is dropped — nobody pays a silently repriced tier.
         compose.runOnIdle { state.rechargeOffers = listOf(offer.copy(quoteVersion = 10, amountMinor = 2567)) }
         compose.onNodeWithTag("recharge-price-${offer.offerRef}").performScrollTo().assertTextEquals("CNY 25.67")
-        compose.onNodeWithTag("recharge-pay-${offer.offerRef}").assertIsEnabled()
+        compose.onNodeWithTag("recharge-select-${offer.offerRef}").assertIsNotSelected()
+        compose.onNodeWithTag("recharge-payable").assertTextEquals("—")
+        compose.onNodeWithTag("recharge-submit").assertIsNotEnabled()
+        // Picking the card again (new amount on its face) re-arms the settlement bar.
+        compose.onNodeWithTag("recharge-select-${offer.offerRef}").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithTag("recharge-payable").assertTextEquals("￥25.67")
+        compose.onNodeWithTag("recharge-submit").assertIsEnabled()
         compose.onNodeWithTag("recharge-confirm").assertDoesNotExist()
         compose.onNodeWithText("确认充值金额").assertDoesNotExist()
         compose.onNodeWithText("核对服务器付款信息").assertDoesNotExist()
@@ -132,33 +142,47 @@ class WalletRechargeUiTest {
             rechargeOffers = listOf(offer); rechargeOffersLoaded = true }
         compose.onNodeWithTag("recharge-order").assertDoesNotExist()
         compose.onNodeWithTag("recharge-pay").assertDoesNotExist()
-        // The tier cards stay available beside the old order.
+        // The tier cards and settlement stay available beside the old order.
         compose.onNodeWithTag("recharge-amount-card").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("recharge-pay-${offer.offerRef}").performScrollTo().assertIsEnabled()
+        compose.onNodeWithTag("recharge-submit").performScrollTo().assertIsEnabled()
         compose.runOnIdle { assertTrue(calls.isEmpty()); assertTrue(opened.isEmpty()) }
     }
-    @Test fun wechatTabOnlyEnables30And50CardsAndAlipayTabEnablesEveryTier() {
+    @Test fun sixTiersSelectAndSettleWithWechatGreyedOutside30And50() {
         val tiers = listOf(10L, 30L, 50L, 100L, 200L, 300L).map {
             RechargeOffer("coins_$it", 1, it, it * 100, "CNY", 2, listOf("alipay", "wechat_pay"))
         }
         launch { rechargeOffers = tiers; rechargeOffersLoaded = true }
-        // Alipay tab (default): every tier card can pay, no WeChat amount note.
-        compose.onNodeWithTag("recharge-method-alipay").performScrollTo().assertIsSelected()
-        compose.onNodeWithTag("recharge-pay-coins_100").performScrollTo().assertIsEnabled()
-        compose.onNodeWithTag("recharge-wechat-amount-note").assertDoesNotExist()
-        // WeChat tab: only the 30/50 cards can pay, the rest are greyed out, note shown.
-        compose.onNodeWithTag("recharge-method-wechat_pay").performScrollTo().performClick().assertIsSelected()
+        // Title, subtitle and the WeChat limit are stated up front; first tier pre-selected.
+        compose.onNodeWithText("充值 Coins").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("recharge-subtitle").assertTextEquals("选择充值额度，确认金额后完成支付。")
         compose.onNodeWithTag("recharge-wechat-amount-note").performScrollTo()
             .assertTextEquals("微信支付仅支持30/50元，其他金额请使用支付宝。")
-        compose.onNodeWithTag("recharge-pay-coins_30").performScrollTo().assertIsEnabled()
-        compose.onNodeWithTag("recharge-pay-coins_50").performScrollTo().assertIsEnabled()
-        for (ref in listOf("coins_10", "coins_100", "coins_200", "coins_300"))
-            compose.onNodeWithTag("recharge-pay-$ref").performScrollTo().assertIsNotEnabled()
-        // Switching back to Alipay re-enables every tier.
-        compose.onNodeWithTag("recharge-method-alipay").performScrollTo().performClick().assertIsSelected()
-        compose.onNodeWithTag("recharge-wechat-amount-note").assertDoesNotExist()
-        compose.onNodeWithTag("recharge-pay-coins_100").performScrollTo().assertIsEnabled()
-        compose.runOnIdle { assertTrue(calls.isEmpty()); assertTrue(opened.isEmpty()) }
+        compose.onNodeWithTag("recharge-select-coins_10").performScrollTo().assertIsSelected()
+        compose.onNodeWithTag("recharge-selected-check-coins_10").assertExists()
+        compose.onNodeWithTag("recharge-payable").assertTextEquals("￥10.00")
+        compose.onNodeWithTag("recharge-arrival").assertTextEquals("10 Coins")
+        // 10 is outside WeChat's 30/50: the channel stays visible, greyed and disabled.
+        compose.onNodeWithTag("recharge-method-alipay").performScrollTo().assertIsSelected()
+        compose.onNodeWithTag("recharge-method-wechat_pay").assertIsNotEnabled().assertIsNotSelected()
+        compose.onNodeWithTag("recharge-method-wechat-hint").assertTextEquals("仅30/50元")
+        compose.onNodeWithTag("recharge-submit").assertIsEnabled()
+        // Pick 30: WeChat becomes selectable; picking it settles 30 via WeChat.
+        compose.onNodeWithTag("recharge-select-coins_30").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithTag("recharge-method-wechat_pay").performScrollTo().assertIsEnabled()
+            .performClick().assertIsSelected()
+        compose.onNodeWithTag("recharge-method-wechat-hint").assertDoesNotExist()
+        compose.onNodeWithTag("recharge-payable").assertTextEquals("￥30.00")
+        compose.onNodeWithTag("recharge-arrival").assertTextEquals("30 Coins")
+        // Pick 100 with WeChat chosen: WeChat greys out and the channel falls back to Alipay.
+        compose.onNodeWithTag("recharge-select-coins_100").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithTag("recharge-method-wechat_pay").performScrollTo().assertIsNotEnabled().assertIsNotSelected()
+        compose.onNodeWithTag("recharge-method-alipay").assertIsSelected()
+        compose.onNodeWithTag("recharge-payable").assertTextEquals("￥100.00")
+        compose.onNodeWithTag("recharge-arrival").assertTextEquals("100 Coins")
+        compose.onNodeWithTag("recharge-submit").performScrollTo().assertIsEnabled()
+        compose.onNodeWithTag("recharge-arrival-note").assertTextEquals("支付成功后，Coins 将到账至您的账户。")
+        // Selecting tiers/channels never creates an order.
+        compose.runOnIdle { assertTrue(calls.isEmpty()); assertTrue(opened.isEmpty()); assertNull(state.recharge) }
     }
 
 }

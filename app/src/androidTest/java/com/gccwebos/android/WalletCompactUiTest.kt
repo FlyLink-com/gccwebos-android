@@ -121,7 +121,7 @@ class WalletCompactUiTest {
             assertNull(state.wallet); assertFalse(state.walletLoaded); assertTrue(state.busy)
         }
         compose.onNodeWithTag("wallet-loading").assertDoesNotExist()
-        compose.onNodeWithTag("recharge-pay-${offer.offerRef}").assertDoesNotExist()
+        compose.onNodeWithTag("recharge-submit").assertDoesNotExist()
         compose.onNodeWithTag("commerce-refresh").assertDoesNotExist()
         assertUnknownFields()
         compose.onNodeWithText("0 Coins").assertDoesNotExist()
@@ -149,14 +149,14 @@ class WalletCompactUiTest {
     @Test fun backgroundReadRetainsSameOwnerDisplayButCannotAuthorizeRecharge() {
         launch { wallet = confirmed; walletLoaded = true; rechargeOffers = listOf(offer); rechargeOffersLoaded = true }
         assertConfirmedFields()
-        compose.onNodeWithTag("recharge-pay-${offer.offerRef}").performScrollTo().assertIsEnabled()
+        compose.onNodeWithTag("recharge-submit").performScrollTo().assertIsEnabled()
         compose.runOnIdle {
             state.wallet = null; state.walletLoaded = false
             state.rechargeOffers = emptyList(); state.rechargeOffersLoaded = false; state.busy = true
         }
         assertConfirmedFields()
         compose.onNodeWithTag("recharge-select-${offer.offerRef}").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("recharge-pay-${offer.offerRef}").assertIsNotEnabled()
+        compose.onNodeWithTag("recharge-submit").assertIsNotEnabled()
         compose.onNodeWithTag("wallet-loading").assertDoesNotExist()
         compose.runOnIdle { state.busy = false; state.walletError = "合成刷新失败" }
         assertConfirmedFields()
@@ -178,7 +178,7 @@ class WalletCompactUiTest {
             node.performClick()
         }
         compose.runOnIdle { assertEquals(1, rechargeNavigations); assertEquals(1, ledgerNavigations) }
-        compose.onNodeWithTag("recharge-pay-${offer.offerRef}").assertDoesNotExist()
+        compose.onNodeWithTag("recharge-submit").assertDoesNotExist()
         compose.runOnIdle { state.busy = true }
         compose.onNodeWithTag("mine-recharge").assertIsNotEnabled()
         compose.onNodeWithTag("mine-ledger").assertIsNotEnabled()
@@ -210,27 +210,32 @@ class WalletCompactUiTest {
         assertNoSideEffects()
     }
 
-    @Test fun cardShowsItsOwnAmountAndBusyOrAccountChangeDisablesPay() {
+    @Test fun cardShowsItsOwnAmountAndBusyOrAccountChangeDisablesSettlement() {
         launch { rechargeOffers = listOf(offer); rechargeOffersLoaded = true }
-        // Each card shows its own Coins/CNY amount; nothing is created until its button is tapped.
+        // The card shows its own Coins/CNY amount; the settlement bar pays the picked tier.
         compose.onNodeWithTag("recharge-price-${offer.offerRef}").assertTextEquals("CNY 23.45")
-        compose.onNodeWithTag("recharge-pay-${offer.offerRef}").assertIsEnabled()
+        compose.onNodeWithTag("recharge-select-${offer.offerRef}").assertIsSelected()
+        compose.onNodeWithTag("recharge-submit").assertIsEnabled()
         compose.onNodeWithTag("recharge-confirm").assertDoesNotExist()
         assertNoSideEffects()
         val changed = offer.copy(quoteVersion = 10, amountMinor = 2567)
         compose.runOnIdle { state.rechargeOffers = listOf(changed) }
-        // A changed directory re-renders the card with the new amount on its face.
+        // A changed directory re-renders the card with the new amount and drops the
+        // selection; picking it again re-arms settlement at the new amount.
         compose.onNodeWithTag("recharge-price-${offer.offerRef}").assertTextEquals("CNY 25.67")
-        compose.onNodeWithTag("recharge-pay-${offer.offerRef}").assertIsEnabled()
+        compose.onNodeWithTag("recharge-submit").assertIsNotEnabled()
+        compose.onNodeWithTag("recharge-select-${offer.offerRef}").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithTag("recharge-submit").assertIsEnabled()
         compose.runOnIdle { state.busy = true }
-        compose.onNodeWithTag("recharge-pay-${offer.offerRef}").assertIsNotEnabled()
+        compose.onNodeWithTag("recharge-submit").assertIsNotEnabled()
         compose.runOnIdle { state.busy = false }
-        compose.onNodeWithTag("recharge-pay-${offer.offerRef}").performScrollTo().assertIsEnabled()
+        compose.onNodeWithTag("recharge-submit").performScrollTo().assertIsEnabled()
         compose.runOnIdle { owner.authSessionGeneration++ }
         compose.runOnIdle { assertFalse(state.currentSession()); assertEquals(listOf(changed), state.rechargeOffers) }
         compose.onNodeWithTag("recharge-select-${offer.offerRef}").assertDoesNotExist()
-        compose.onNodeWithTag("recharge-pay-${offer.offerRef}").assertDoesNotExist()
+        compose.onNodeWithTag("recharge-submit").assertDoesNotExist()
         compose.onNodeWithTag("recharge-confirm").assertDoesNotExist()
         assertNoSideEffects()
     }
+
 }

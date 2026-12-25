@@ -125,7 +125,7 @@ internal fun WalletPanel(account: AccountController, state: CommerceController, 
                                     enabled = state.rechargeOffersLoaded && !state.busy && state.canOperate() &&
                                         rechargeOfferPayable(offer, method),
                                     unsupportedNote = if (!rechargeOfferPayable(offer, method))
-                                        rechargeUnsupportedNote(method) else null,
+                                        rechargeUnsupportedNote(offer, method) else null,
                                     onClick = { selectedRechargeOffer = offer },
                                     modifier = Modifier.weight(1f).testTag("recharge-select-${offer.offerRef}"))
                             }
@@ -139,6 +139,11 @@ internal fun WalletPanel(account: AccountController, state: CommerceController, 
         if (methods.isNotEmpty()) BrandCard(Modifier.testTag("recharge-method-card"), contentPadding = PaddingValues(12.dp)) {
             Text("支付方式", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             RechargePaymentMethodSelector(methods, method, enabled = !state.busy) { selectedRechargeMethod = it }
+            // WeChat channel limit, stated where the method is chosen; non-30/50 tiles above are disabled.
+            // Switching to WeChat with another tier picked re-selects the first payable tier (30) via
+            // effectiveRechargeSelection, so the checkout bar never shows an amount WeChat cannot take.
+            if (method == RechargePaymentMethod.WechatPay) SupportingText(WechatRechargeAmountNote,
+                Modifier.testTag("recharge-wechat-amount-note"))
         }
         val payableSelection = effectiveOffer?.takeIf { selected ->
             state.rechargeOffersLoaded && offersFailure == null && state.rechargeOffers.any { it == selected } &&

@@ -15,7 +15,7 @@ class WalletTopUpPresentationTest {
         assertEquals(listOf(RechargePaymentMethod.Alipay, RechargePaymentMethod.WechatPay),
             availableRechargeMethods(offers))
         assertEquals(listOf(RechargePaymentMethod.WechatPay),
-            availableRechargeMethods(listOf(offer("w", 10, listOf("wechat_pay")))))
+            availableRechargeMethods(listOf(offer("w", 30, listOf("wechat_pay")))))
         assertEquals(listOf(RechargePaymentMethod.Alipay),
             availableRechargeMethods(listOf(offer("a", 10, listOf("alipay")))))
         assertEquals(emptyList<RechargePaymentMethod>(), availableRechargeMethods(listOf(offer("p", 10, listOf("paypal")))))
@@ -23,14 +23,15 @@ class WalletTopUpPresentationTest {
         assertEquals(emptyList<RechargePaymentMethod>(), availableRechargeMethods(listOf(offer("legacy", 10, emptyList()))))
         assertEquals(RechargePaymentMethod.Alipay, defaultRechargeMethod(availableRechargeMethods(offers)))
         assertEquals(RechargePaymentMethod.WechatPay,
-            defaultRechargeMethod(availableRechargeMethods(listOf(offer("w", 10, listOf("wechat_pay"))))))
+            defaultRechargeMethod(availableRechargeMethods(listOf(offer("w", 30, listOf("wechat_pay"))))))
         assertNull(defaultRechargeMethod(emptyList()))
         assertEquals("微信支付", RechargePaymentMethod.WechatPay.title)
         assertEquals("支付宝", rechargeMethodLabel("alipay"))
         assertEquals("微信支付", rechargeMethodLabel("wechat_pay"))
-        assertEquals("暂不支持支付宝", rechargeUnsupportedNote(RechargePaymentMethod.Alipay))
-        assertEquals("暂不支持微信", rechargeUnsupportedNote(RechargePaymentMethod.WechatPay))
-        assertNull(rechargeUnsupportedNote(null))
+        assertEquals("暂不支持支付宝", rechargeUnsupportedNote(offers[0], RechargePaymentMethod.Alipay))
+        assertEquals("暂不支持微信", rechargeUnsupportedNote(offers[1].copy(paymentMethods = listOf("alipay")), RechargePaymentMethod.WechatPay))
+        assertEquals("微信支付仅支持30/50元", rechargeUnsupportedNote(offers[0], RechargePaymentMethod.WechatPay))
+        assertNull(rechargeUnsupportedNote(offers[0], null))
     }
 
     @Test fun wechatSelectionPicksFirstWechatPayableOffer() {
@@ -39,6 +40,31 @@ class WalletTopUpPresentationTest {
         assertEquals(mixed[0], effectiveRechargeSelection(mixed, null, RechargePaymentMethod.Alipay))
         assertFalse(rechargeOfferPayable(mixed[0], RechargePaymentMethod.WechatPay))
         assertTrue(rechargeOfferPayable(mixed[1], RechargePaymentMethod.WechatPay))
+    }
+
+    @Test fun wechatOnlyTakes30And50WhileAlipayTakesEveryTier() {
+        val tiers = listOf(10L, 30L, 50L, 100L, 200L, 300L).map { offer("coins_$it", it) }
+        assertEquals(listOf(false, true, true, false, false, false),
+            tiers.map { rechargeOfferPayable(it, RechargePaymentMethod.WechatPay) })
+        assertEquals(listOf(true, true, true, true, true, true),
+            tiers.map { rechargeOfferPayable(it, RechargePaymentMethod.Alipay) })
+        // Switching to WeChat with 100 picked auto-selects the first payable tier (30);
+        // with no default allowed it selects nothing instead of keeping an unpayable amount.
+        assertEquals(tiers[1], effectiveRechargeSelection(tiers, tiers[3], RechargePaymentMethod.WechatPay))
+        assertEquals(tiers[2], effectiveRechargeSelection(tiers, tiers[2], RechargePaymentMethod.WechatPay))
+        assertNull(effectiveRechargeSelection(tiers, tiers[3], RechargePaymentMethod.WechatPay, defaultAllowed = false))
+        // WeChat is not offered at all when no 30/50 tier lists it; Alipay still is.
+        assertEquals(listOf(RechargePaymentMethod.Alipay),
+            availableRechargeMethods(listOf(offer("coins_10", 10), offer("coins_100", 100))))
+        // The limit is on the CNY amount, whatever exponent the server uses; other currencies never pass.
+        assertTrue(rechargeAmountSupported(offer("x", 30).copy(amountMinor = 30, currencyExponent = 0),
+            RechargePaymentMethod.WechatPay))
+        assertTrue(rechargeAmountSupported(offer("x", 50).copy(amountMinor = 50000, currencyExponent = 3),
+            RechargePaymentMethod.WechatPay))
+        assertFalse(rechargeAmountSupported(offer("x", 30).copy(currency = "USD"),
+            RechargePaymentMethod.WechatPay))
+        assertFalse(rechargeAmountSupported(offer("x", 30).copy(amountMinor = 3001),
+            RechargePaymentMethod.WechatPay))
     }
 
     @Test fun defaultSelectionIsFirstPayableAndExplicitChoiceWinsWhileCurrent() {

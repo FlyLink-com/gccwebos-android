@@ -136,4 +136,32 @@ class WalletRechargeUiTest {
         compose.onNodeWithTag("recharge-selected-pay").performScrollTo().assertIsEnabled()
         compose.runOnIdle { assertTrue(calls.isEmpty()); assertTrue(opened.isEmpty()) }
     }
+    @Test fun wechatOnlyEnables30And50AndSwitchingFrom100AutoSelects30() {
+        val tiers = listOf(10L, 30L, 50L, 100L, 200L, 300L).map {
+            RechargeOffer("coins_$it", 1, it, it * 100, "CNY", 2, listOf("alipay", "wechat_pay"))
+        }
+        launch { rechargeOffers = tiers; rechargeOffersLoaded = true }
+        // Alipay (default): every tier selectable, no WeChat amount note.
+        compose.onNodeWithTag("recharge-select-coins_100").performScrollTo().assertIsEnabled().performClick()
+            .assertIsSelected()
+        compose.onNodeWithTag("recharge-wechat-amount-note").assertDoesNotExist()
+        // Switch to WeChat with 100 picked: 30 auto-selected, only 30/50 enabled, note shown.
+        compose.onNodeWithTag("recharge-method-wechat_pay").performScrollTo().performClick()
+        compose.onNodeWithTag("recharge-wechat-amount-note").performScrollTo()
+            .assertTextEquals("微信支付仅支持30/50元")
+        compose.onNodeWithTag("recharge-select-coins_30").performScrollTo().assertIsEnabled().assertIsSelected()
+        compose.onNodeWithTag("recharge-select-coins_50").performScrollTo().assertIsEnabled().assertIsNotSelected()
+        for (ref in listOf("coins_10", "coins_100", "coins_200", "coins_300"))
+            compose.onNodeWithTag("recharge-select-$ref").performScrollTo().assertIsNotEnabled().assertIsNotSelected()
+        compose.onNodeWithTag("recharge-payable-amount").performScrollTo()
+            .assertTextContains("￥30.00", substring = true)
+        compose.onNodeWithTag("recharge-selected-pay").assertIsEnabled()
+        // 50 is selectable under WeChat; switching back to Alipay re-enables every tier.
+        compose.onNodeWithTag("recharge-select-coins_50").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithTag("recharge-method-alipay").performScrollTo().performClick()
+        compose.onNodeWithTag("recharge-wechat-amount-note").assertDoesNotExist()
+        compose.onNodeWithTag("recharge-select-coins_100").performScrollTo().assertIsEnabled()
+        compose.runOnIdle { assertTrue(calls.isEmpty()); assertTrue(opened.isEmpty()) }
+    }
+
 }

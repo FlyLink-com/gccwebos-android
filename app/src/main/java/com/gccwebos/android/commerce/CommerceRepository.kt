@@ -120,7 +120,10 @@ class CommerceRepository(private val request: suspend (String, String?, String?)
      * if it is paid anyway; nothing local is needed for that.
      */
     suspend fun recharge(offer: RechargeOffer, paymentMethod: String = "alipay"): RechargeOrder = mutex.withLock {
-        require(paymentMethod in setOf("alipay", "wechat_pay") && paymentMethod in offer.paymentMethods)
+        // New orders only (retryRecharge replays the durable record unchanged): the WeChat
+        // channel takes CNY 30/50 only, so a non-30/50 WeChat order is never created.
+        val method = ClientRechargePaymentMethods.firstOrNull { it.wire == paymentMethod }
+        require(method != null && rechargeOfferPayable(offer, method))
         pending("recharge") // An unreadable recovery store still blocks: the new key could not be kept durably.
         val record = PendingCommerce("recharge", null, offer.offerRef, newKey(), paymentMethod = paymentMethod)
         recovery.save(binding, record)

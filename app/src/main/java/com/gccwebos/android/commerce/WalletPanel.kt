@@ -1,6 +1,7 @@
 package com.gccwebos.android.commerce
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,6 +30,8 @@ internal fun WalletPanel(account: AccountController, state: CommerceController, 
     DisposableEffect(flow) { onDispose { flow.dispose() } }
     var recoveryConfirmation by remember(account.authSessionGeneration, state) { mutableStateOf(false) }
     var selectedRechargeMethod by remember(account.authSessionGeneration, state) { mutableStateOf<RechargePaymentMethod?>(null) }
+    var selectedRechargeOffer by remember(account.authSessionGeneration, state) { mutableStateOf<RechargeOffer?>(null) }
+    var initialRechargeDirectory by remember(account.authSessionGeneration, state) { mutableStateOf<List<RechargeOffer>?>(null) }
     val displayOwner = account.commerceSessionIdentity ?: account.authSessionGeneration
     var lastDisplayedWallet by remember(state, displayOwner) { mutableStateOf<Wallet?>(null) }
     var lastDisplayedOffers by remember(state, displayOwner) { mutableStateOf<List<RechargeOffer>>(emptyList()) }
@@ -84,17 +87,24 @@ internal fun WalletPanel(account: AccountController, state: CommerceController, 
             .testTag("recharge-open-records")) { Text("查看订单明细") } }
     }
     run {
+        // Six tiers + bottom settlement (Yi 2026-12-25, same structure as web/mobile):
+        // tier cards only select; the channel switch stays visible for every tier with
+        // WeChat greyed outside CNY 30/50 (stale WeChat choice falls back to Alipay);
+        // the bottom settlement bar creates the order through the original flow.
         val methods = availableRechargeMethods(displayOffers)
-        val method = selectedRechargeMethod?.takeIf { it in methods } ?: defaultRechargeMethod(methods)
+        SideEffect {
+            if (state.currentSession() && state.rechargeOffersLoaded && displayOffers.isNotEmpty() &&
+                initialRechargeDirectory == null) initialRechargeDirectory = displayOffers
+        }
+        val selectedOffer = effectiveRechargeTierSelection(displayOffers, selectedRechargeOffer,
+            defaultAllowed = rechargeDefaultAllowed(initialRechargeDirectory, displayOffers))
+        val method = resolveRechargeMethod(selectedOffer, selectedRechargeMethod)
+        val liveDirectory = state.rechargeOffersLoaded && offersFailure == null && !state.busy &&
+            state.canOperate()
         BrandCard(Modifier.testTag("recharge-amount-card"), contentPadding = PaddingValues(12.dp)) {
         Text("充值 Coins", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        SupportingText("选择充值额度，确认金额后完成支付。", Modifier.testTag("recharge-subtitle"))
         CommerceReadNotice(state, offersFailure?.takeUnless { state.busy }, "recharge-offers-error")
-        if (methods.isNotEmpty()) {
-            RechargeMethodTabs(methods, method, enabled = !state.busy) { selectedRechargeMethod = it }
-            // WeChat channel limit, stated under the tabs; non-30/50 cards below are greyed out.
-            if (method == RechargePaymentMethod.WechatPay) SupportingText(WechatRechargeAmountNote,
-                Modifier.testTag("recharge-wechat-amount-note"))
-        }
         when {
             // First read in flight with nothing to show: skeleton cards; the grid then fades in.
             displayOffers.isEmpty() && state.busy && offersFailure == null ->
@@ -102,28 +112,46 @@ internal fun WalletPanel(account: AccountController, state: CommerceController, 
                     modifier = Modifier.testTag("recharge-offer-skeleton"))
             displayOffers.isEmpty() && (!state.rechargeOffersLoaded || state.busy || offersFailure != null) -> Unit
             displayOffers.isEmpty() -> Text("当前暂无充值档位", modifier = Modifier.testTag("recharge-offers-empty"))
-            else -> BoxWithConstraints(Modifier.fillMaxWidth().enterMotion(rememberEnterMotion()).testTag("recharge-offer-grid")) {
-                val columns = if (LocalDensity.current.fontScale > 1.6f || maxWidth < 230.dp) 1 else 2
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    displayOffers.chunked(columns).forEach { row ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            row.forEach { offer ->
-                                // Pay is live only for the exact server-listed snapshot on screen;
-                                // a retained card during refresh stays visible but cannot create an order.
-                                val payable = state.rechargeOffersLoaded && offersFailure == null && !state.busy &&
-                                    state.canOperate() && state.rechargeOffers.any { it == offer } &&
-                                    rechargeOfferPayable(offer, method)
-                                RechargeOfferCard(offer, method, enabled = payable,
-                                    unsupportedNote = if (!rechargeOfferPayable(offer, method) &&
-                                        !(method == RechargePaymentMethod.WechatPay && !rechargeAmountSupported(offer, method)))
-                                        rechargeUnsupportedNote(offer, method) else null,
-                                    onPay = { val chosen = method; if (chosen != null) flow.rechargeNow(offer, chosen) },
-                                    modifier = Modifier.weight(1f).testTag("recharge-select-${offer.offerRef}"))
+            else -> {
+                // WeChat channel limit, stated whenever some tier can pay with WeChat;
+                // an Alipay-only catalog never mentions it and shows no switch.
+                if (RechargePaymentMethod.WechatPay in methods) SupportingText(WechatRechargeAmountNote,
+                    Modifier.testTag("recharge-wechat-amount-note"))
+                BoxWithConstraints(Modifier.fillMaxWidth().enterMotion(rememberEnterMotion()).testTag("recharge-offer-grid")) {
+                    val columns = if (LocalDensity.current.fontScale > 1.6f || maxWidth < 230.dp) 1 else 2
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.selectableGroup()) {
+                        displayOffers.chunked(columns).forEach { row ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                row.forEach { offer ->
+                                    // Selection is live only for the exact server-listed snapshot
+                                    // on screen; a retained card during refresh stays visible
+                                    // but cannot be picked or create an order.
+                                    val selectable = liveDirectory && state.rechargeOffers.any { it == offer } &&
+                                        rechargeOfferSelectable(offer)
+                                    RechargeOfferCard(offer, selected = offer == selectedOffer,
+                                        enabled = selectable,
+                                        unsupportedNote = if (!rechargeOfferSelectable(offer))
+                                            "暂不支持支付宝/微信" else null,
+                                        onSelect = { selectedRechargeOffer = offer },
+                                        modifier = Modifier.weight(1f).testTag("recharge-select-${offer.offerRef}"))
+                                }
+                                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                             }
-                            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
+                if (methods.size > 1) RechargeMethodSwitch(methods, method,
+                    disabledMethods = methods.filter { selectedOffer == null || !rechargeOfferPayable(selectedOffer, it) }.toSet(),
+                    enabled = !state.busy) { selectedRechargeMethod = it }
+                RechargeSettlement(selectedOffer,
+                    enabled = liveDirectory && selectedOffer != null && method != null &&
+                        state.rechargeOffers.any { it == selectedOffer },
+                    busy = state.busy,
+                    onSubmit = {
+                        val offer = selectedOffer; val chosen = method
+                        if (offer != null && chosen != null) flow.rechargeNow(offer, chosen)
+                    })
             }
         }
         }

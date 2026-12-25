@@ -69,12 +69,41 @@ internal fun availableRechargeMethods(offers: List<RechargeOffer>,
 internal fun rechargeOfferPayable(offer: RechargeOffer, method: RechargePaymentMethod?): Boolean =
     method != null && method.wire in offer.paymentMethods && rechargeAmountSupported(offer, method)
 
+/** A tier can be picked when at least one client-completable channel can pay it. */
+internal fun rechargeOfferSelectable(offer: RechargeOffer): Boolean =
+    ClientRechargePaymentMethods.any { rechargeOfferPayable(offer, it) }
+
+/**
+ * Six-tier + bottom-settlement layout (Yi 2026-12-25, same structure as web/mobile):
+ * picking a tier never names a channel. An explicit choice wins while it is still a
+ * current, selectable offer; otherwise the first selectable offer (server order) is
+ * pre-selected, but only while [defaultAllowed]. A changed directory never silently
+ * adopts a new price: the user must choose again.
+ */
+internal fun effectiveRechargeTierSelection(offers: List<RechargeOffer>, explicit: RechargeOffer?,
+    defaultAllowed: Boolean = true): RechargeOffer? {
+    explicit?.takeIf { chosen -> offers.any { it == chosen } && rechargeOfferSelectable(chosen) }?.let { return it }
+    if (!defaultAllowed) return null
+    return offers.firstOrNull { rechargeOfferSelectable(it) }
+}
+
+/**
+ * Channel for the picked tier: the user's channel while that tier can pay with it,
+ * otherwise the first channel the tier can pay with (Alipay priority). A stale WeChat
+ * choice therefore falls back to Alipay on a non-30/50 tier instead of blocking it.
+ */
+internal fun resolveRechargeMethod(offer: RechargeOffer?, selected: RechargePaymentMethod?): RechargePaymentMethod? {
+    offer ?: return null
+    if (selected != null && rechargeOfferPayable(offer, selected)) return selected
+    return ClientRechargePaymentMethods.firstOrNull { rechargeOfferPayable(offer, it) }
+}
+
 /**
  * Highlighted tile: an explicit user choice wins while it is still a current, payable offer.
  * Otherwise the first payable offer (server order, no upsell bias) is pre-selected, but only while
  * [defaultAllowed] — i.e. the directory is still the one first shown on this visit. A changed
  * directory never silently adopts a new price: the user must choose again.
- * Retained as a pure rule for tests; the card checkout pays directly from each card.
+ * Retained as a pure rule for tests; the six-tier layout selects via [effectiveRechargeTierSelection].
  */
 internal fun effectiveRechargeSelection(offers: List<RechargeOffer>, explicit: RechargeOffer?,
     method: RechargePaymentMethod?, defaultAllowed: Boolean = true): RechargeOffer? {

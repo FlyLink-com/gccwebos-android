@@ -17,6 +17,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
@@ -109,106 +111,163 @@ internal fun WalletTopUpBalance(wallet: Wallet?, onDetails: () -> Unit, enabled:
     }
 }
 
-// Card checkout (2026-12-25 unified design, same structure as mobile): channel tabs on top,
-// two-column tier cards, each card carries its own full-width channel pay button. Light
-// blue-white gradient cards with reduced corner radius sit on the dark wallet surface.
+// Six-tier + bottom-settlement checkout (Yi 2026-12-25, same structure as web/mobile):
+// selectable tier cards (selected = blue border + top-right blue check), a channel switch
+// with real brand icons that stays visible for every tier (WeChat greyed outside CNY
+// 30/50, stale WeChat choice falls back to Alipay), and a bottom settlement bar
+// (应付金额 / 预计到账 / 立即充值) that enters the original order flow. Light blue-white
+// cards sit on the dark wallet surface.
 private val CardInk = Color(0xFF173F4D)
 private val CardMuted = Color(0xFF7A8B99)
 private val CardBorder = Color(0xFFDCEBF2)
 private val CardDisabledInk = Color(0xFF9DB2BE)
-private val AlipayTeal = listOf(Color(0xFF0D93AC), Color(0xFF19B8CC))
-private val WechatGreen = listOf(Color(0xFF07C160), Color(0xFF05A84F))
+private val CardSelectedBlue = Color(0xFF155CFF)
 private val CardShape = RoundedCornerShape(12.dp)
 private val CardButtonShape = RoundedCornerShape(10.dp)
+private val GreyFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
 
-private fun channelGradient(method: RechargePaymentMethod): List<Color> = when (method) {
-    RechargePaymentMethod.Alipay -> AlipayTeal
-    RechargePaymentMethod.WechatPay -> WechatGreen
+/** Real brand icon for a channel; greyed (desaturated) when the tier cannot use it. */
+@Composable
+private fun PaymentMethodBrandIcon(method: RechargePaymentMethod, greyed: Boolean, size: Dp = 28.dp) {
+    Image(painterResource(when (method) {
+        RechargePaymentMethod.Alipay -> R.drawable.brand_alipay
+        RechargePaymentMethod.WechatPay -> R.drawable.brand_wechat_pay
+    }), null, modifier = Modifier.size(size),
+        alpha = if (greyed) .45f else 1f,
+        colorFilter = if (greyed) GreyFilter else null)
 }
 
-/** 支付宝 / 微信支付 channel tabs. Switching only changes which channel each card pays with. */
 @Composable
-internal fun RechargeMethodTabs(methods: List<RechargePaymentMethod>, selected: RechargePaymentMethod?,
-    enabled: Boolean, onSelect: (RechargePaymentMethod) -> Unit) {
+private fun SelectedCheckBadge(modifier: Modifier = Modifier) {
+    Box(modifier.size(20.dp).clip(RoundedCornerShape(50)).background(CardSelectedBlue),
+        contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(12.dp)) {
+            val w = size.width; val h = size.height; val stroke = 2.dp.toPx()
+            drawLine(Color.White, Offset(w * .16f, h * .54f), Offset(w * .42f, h * .78f), stroke, StrokeCap.Round)
+            drawLine(Color.White, Offset(w * .42f, h * .78f), Offset(w * .86f, h * .24f), stroke, StrokeCap.Round)
+        }
+    }
+}
+
+/**
+ * 支付宝 / 微信支付 channel switch. Rendered whenever the catalog offers more than one
+ * channel; a channel the picked tier cannot use (WeChat outside CNY 30/50) stays
+ * visible, greyed and disabled with its 仅30/50元 hint, instead of vanishing.
+ */
+@Composable
+internal fun RechargeMethodSwitch(methods: List<RechargePaymentMethod>, selected: RechargePaymentMethod?,
+    disabledMethods: Set<RechargePaymentMethod>, enabled: Boolean,
+    onSelect: (RechargePaymentMethod) -> Unit) {
     Row(Modifier.fillMaxWidth().selectableGroup().testTag("recharge-payment-methods"),
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         methods.forEach { method ->
-            val chosen = method == selected
-            Box(Modifier.weight(1f).heightIn(min = 52.dp).clip(CardButtonShape)
-                .background(if (chosen) Brush.horizontalGradient(channelGradient(method))
-                    else Brush.horizontalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFF4FAFC))))
-                .border(1.dp, if (chosen) Color.Transparent else CardBorder, CardButtonShape)
-                .selectable(selected = chosen, enabled = enabled, role = Role.RadioButton,
+            val unavailable = method in disabledMethods
+            val chosen = !unavailable && method == selected
+            Box(Modifier.weight(1f).heightIn(min = 56.dp).clip(CardButtonShape)
+                .background(if (unavailable) Color(0xFFE8EEF2) else Color(0xFFFFFFFF))
+                .border(if (chosen) 2.dp else 1.dp,
+                    if (chosen) CardSelectedBlue else CardBorder, CardButtonShape)
+                .selectable(selected = chosen, enabled = enabled && !unavailable, role = Role.RadioButton,
                     onClick = { onSelect(method) })
                 .testTag("recharge-method-${method.wire}"),
                 contentAlignment = Alignment.Center) {
-                Text(method.tabTitle, fontSize = 17.sp, fontWeight = FontWeight.Bold,
-                    color = if (chosen) Color.White else CardInk)
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    PaymentMethodBrandIcon(method, greyed = unavailable)
+                    Column {
+                        Text(method.tabTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                            color = if (unavailable) CardDisabledInk else CardInk)
+                        if (unavailable && method == RechargePaymentMethod.WechatPay)
+                            Text("仅30/50元", fontSize = 11.sp, color = CardDisabledInk, maxLines = 1,
+                                modifier = Modifier.testTag("recharge-method-wechat-hint"))
+                    }
+                }
+                if (chosen) SelectedCheckBadge(Modifier.align(Alignment.TopEnd).padding(6.dp))
             }
         }
     }
 }
 
 /**
- * One tier card: Coins, CNY amount, and a full-width channel pay button. Tapping the button
- * creates the order for exactly this tier + channel (the flow re-checks the offer snapshot).
- * Unsupported tiers (e.g. WeChat non-30/50) render greyed with the button disabled.
+ * One selectable tier card: Coins + CNY amount (+ server bonus/promotion when present).
+ * Picking a card never creates an order and never names a channel; the bottom
+ * settlement bar owns order creation for the picked tier + resolved channel.
  */
 @Composable
-internal fun RechargeOfferCard(offer: RechargeOffer, method: RechargePaymentMethod?, enabled: Boolean,
-    unsupportedNote: String?, onPay: () -> Unit, modifier: Modifier = Modifier) {
-    val payable = enabled && method != null
-    Column(modifier.clip(CardShape)
+internal fun RechargeOfferCard(offer: RechargeOffer, selected: Boolean, enabled: Boolean,
+    unsupportedNote: String?, onSelect: () -> Unit, modifier: Modifier = Modifier) {
+    Box(modifier.clip(CardShape)
         .background(Brush.linearGradient(listOf(Color(0xFFFFFFFF), Color(0xFFEAF6FB))))
-        .border(1.dp, CardBorder, CardShape)
-        .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        offer.promotion?.let { promotion ->
-            Text(promotion.label, style = MaterialTheme.typography.labelSmall, fontSize = 10.sp,
-                color = Color(0xFF7A4A0C), fontWeight = FontWeight.Bold,
-                modifier = Modifier.background(Brush.horizontalGradient(listOf(TopUpGold, TopUpGoldDeep)),
-                    RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 2.dp)
-                    .testTag("recharge-promotion-${offer.offerRef}"))
+        .border(if (selected) 2.dp else 1.dp, if (selected) CardSelectedBlue else CardBorder, CardShape)
+        .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect)
+        .padding(14.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.fillMaxWidth().padding(end = 22.dp)) {
+            offer.promotion?.let { promotion ->
+                Text(promotion.label, style = MaterialTheme.typography.labelSmall, fontSize = 10.sp,
+                    color = Color(0xFF7A4A0C), fontWeight = FontWeight.Bold,
+                    modifier = Modifier.background(Brush.horizontalGradient(listOf(TopUpGold, TopUpGoldDeep)),
+                        RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 2.dp)
+                        .testTag("recharge-promotion-${offer.offerRef}"))
+            }
+            Text(formatCoins(offer.paidCoinUnits), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold,
+                color = if (enabled || selected) CardInk else CardDisabledInk, maxLines = 1)
+            Text(formatMoney(offer.amountMinor, offer.currency, offer.currencyExponent),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (enabled || selected) CardMuted else CardDisabledInk, maxLines = 1,
+                modifier = Modifier.testTag("recharge-price-${offer.offerRef}"))
+            rechargeBonusBadge(offer)?.let { badge ->
+                Text(badge, style = MaterialTheme.typography.labelSmall, color = Color(0xFFB7791F),
+                    fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("recharge-bonus-${offer.offerRef}"))
+            }
+            unsupportedNote?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = CardMuted,
+                    modifier = Modifier.testTag("recharge-unsupported-${offer.offerRef}"))
+            }
         }
-        Text(formatCoins(offer.paidCoinUnits), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold,
-            color = if (payable) CardInk else CardDisabledInk, maxLines = 1)
-        Text(formatMoney(offer.amountMinor, offer.currency, offer.currencyExponent),
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (payable) CardMuted else CardDisabledInk, maxLines = 1,
-            modifier = Modifier.testTag("recharge-price-${offer.offerRef}"))
-        rechargeBonusBadge(offer)?.let { badge ->
-            Text(badge, style = MaterialTheme.typography.labelSmall, color = Color(0xFFB7791F),
-                fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("recharge-bonus-${offer.offerRef}"))
-        }
-        Spacer(Modifier.height(8.dp))
-        Button(onClick = onPay, enabled = payable, shape = CardButtonShape,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(CardButtonShape)
-                .background(if (payable && method != null) Brush.horizontalGradient(channelGradient(method))
-                    else Brush.horizontalGradient(listOf(Color(0xFFC9D4DB), Color(0xFFC9D4DB))))
-                .testTag("recharge-pay-${offer.offerRef}"),
-            colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White,
-                disabledContainerColor = Color.Transparent, disabledContentColor = Color.White.copy(alpha = .85f)),
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) {
-            if (method != null) {
-                PaymentMethodMark(method)
-                Spacer(Modifier.width(8.dp))
-                Text(method.title, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-            } else Text("暂不可用", fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-        }
-        unsupportedNote?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = CardMuted,
-                modifier = Modifier.testTag("recharge-unsupported-${offer.offerRef}"))
-        }
+        if (selected) SelectedCheckBadge(Modifier.align(Alignment.TopEnd)
+            .testTag("recharge-selected-check-${offer.offerRef}"))
     }
 }
 
+/**
+ * Bottom settlement: 应付金额 / 预计到账 for the picked tier and the single
+ * 立即充值 capsule. Tapping it enters the original guarded order flow
+ * (create order for exactly this tier + channel, then open its payment entry).
+ */
 @Composable
-private fun PaymentMethodMark(method: RechargePaymentMethod) {
-    when (method) {
-        RechargePaymentMethod.Alipay -> Surface(color = Color(0xFFF0F9FF), shape = RoundedCornerShape(9.dp), modifier = Modifier.size(36.dp)) {
-            Image(painterResource(R.drawable.brand_alipay), null, modifier = Modifier.padding(4.dp))
+internal fun RechargeSettlement(offer: RechargeOffer?, enabled: Boolean, busy: Boolean, onSubmit: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth().testTag("recharge-settlement")) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("应付金额", style = MaterialTheme.typography.labelMedium, color = Brand.Muted)
+                Text(offer?.let { rechargePriceText(it) } ?: "—", fontSize = 20.sp,
+                    fontWeight = FontWeight.ExtraBold, color = Brand.Text, maxLines = 1,
+                    modifier = Modifier.testTag("recharge-payable"))
+            }
+            Column(Modifier.weight(1f)) {
+                Text("预计到账", style = MaterialTheme.typography.labelMedium, color = Brand.Muted)
+                Text(offer?.let { formatCoins(it.paidCoinUnits) } ?: "—", fontSize = 20.sp,
+                    fontWeight = FontWeight.ExtraBold, color = Brand.Text, maxLines = 1,
+                    modifier = Modifier.testTag("recharge-arrival"))
+            }
         }
-        RechargePaymentMethod.WechatPay -> WechatPayMark(36.dp)
+        Button(onClick = onSubmit, enabled = enabled, shape = RoundedCornerShape(50),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(50))
+                .background(if (enabled) Brush.horizontalGradient(
+                    listOf(Brand.ActionStart, Brand.ActionMiddle, Brand.ActionEnd))
+                    else Brush.horizontalGradient(listOf(Brand.Disabled, Brand.Disabled)))
+                .testTag("recharge-submit"),
+            colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White,
+                disabledContainerColor = Color.Transparent, disabledContentColor = Brand.DisabledText),
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)) {
+            Text(if (busy) "正在创建订单…" else "立即充值", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        }
+        Text("支付成功后，Coins 将到账至您的账户。", style = MaterialTheme.typography.bodySmall,
+            color = Brand.Muted, modifier = Modifier.testTag("recharge-arrival-note"))
     }
 }
 

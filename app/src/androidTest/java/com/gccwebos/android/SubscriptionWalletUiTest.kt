@@ -766,10 +766,10 @@ class SubscriptionWalletUiTest {
         compose.onNodeWithText("取消此套餐订单").performScrollTo().assertIsDisplayed()
     }
 
-    @Test fun rechargeCardPayButtonIsTheOnlyConfirmationAtLargeFont() {
+    @Test fun rechargeSettlementIsTheOnlyConfirmationAtLargeFont() {
         val fixture = rechargeOffer()
         launchCommerce(CommerceMode.Wallet, fontScale = 2f) { rechargeOffers = listOf(fixture) }
-        compose.onNodeWithTag("recharge-pay-${fixture.offerRef}").performScrollTo().assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithTag("recharge-submit").performScrollTo().assertIsDisplayed().assertIsEnabled()
         compose.onNodeWithTag("recharge-price-${fixture.offerRef}").assertIsDisplayed()
         capture("recharge-checkout-font-200")
         compose.onNodeWithTag("recharge-confirm").assertDoesNotExist()

@@ -6,7 +6,7 @@ import androidx.compose.runtime.setValue
 import com.gccwebos.android.portal.AccountController
 import java.time.Instant
 
-/** 卡内渠道支付 / 立即支付 go straight through: no confirmation or review dialog. The repository owns order creation and durable recovery. */
+/** 底部结算「立即充值」/ 立即支付 go straight through: no confirmation or review dialog. The repository owns order creation and durable recovery. */
 internal class RechargeFlowController(
     private val account: AccountController,
     private val commerce: CommerceController,
@@ -22,7 +22,7 @@ internal class RechargeFlowController(
     private var disposed = false
 
     /**
-     * 立即充值: the amount and channel are on the card the user tapped, so the tap creates the
+     * 立即充值: the amount and channel are the picked tier + resolved channel shown in the settlement bar, so the tap creates the
      * order at once and then opens its payment entry. The offer must still be exactly the one the server listed.
      */
     fun rechargeNow(offer: RechargeOffer, method: RechargePaymentMethod = RechargePaymentMethod.Alipay) {

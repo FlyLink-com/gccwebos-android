@@ -92,8 +92,8 @@ class WalletCompactDoubledFontUiTest {
         assertEquals(first.left, second.left, 1f)
         closeDetails()
         compose.onNodeWithTag("recharge-confirm").assertDoesNotExist()
-        // The card itself is the confirmation: Coins, CNY amount and the channel pay button, no dialog step.
-        compose.onNodeWithTag("recharge-pay-${offer.offerRef}").performScrollTo().assertIsDisplayed().assertIsEnabled()
+        // Tier card + bottom settlement are the confirmation: Coins, CNY amount, no dialog step.
+        compose.onNodeWithTag("recharge-submit").performScrollTo().assertIsDisplayed().assertIsEnabled()
         compose.onNodeWithTag("recharge-price-${offer.offerRef}").assertTextEquals("CNY 23.45")
         compose.onNodeWithText("确认充值金额").assertDoesNotExist()
         compose.onNodeWithTag("commerce-refresh").assertDoesNotExist()

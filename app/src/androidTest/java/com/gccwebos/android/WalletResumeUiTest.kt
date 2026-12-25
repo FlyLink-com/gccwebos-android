@@ -95,7 +95,7 @@ class WalletResumeUiTest {
         compose.waitUntil(5000) { compose.onAllNodesWithTag("wallet-balance").fetchSemanticsNodes().isNotEmpty() }
     }
     private fun createPending() {
-        compose.onNodeWithTag("recharge-pay-resume_ui_offer").performScrollTo().performClick()
+        compose.onNodeWithTag("recharge-submit").performScrollTo().performClick()
         compose.waitUntil(5000) { posts == 1 }
         // One tap: the order is created and goes straight to its payment entry (figures match the selected offer);
         // there is no confirmation dialog, 上一笔充值 card or second pay step on the recharge screen.

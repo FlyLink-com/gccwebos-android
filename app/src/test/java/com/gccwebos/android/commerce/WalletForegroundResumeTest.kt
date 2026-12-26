@@ -155,7 +155,7 @@ class WalletForegroundResumeTest {
         }
     }
 
-    @Test fun unknownPendingRefSurvivesResumeWithoutCreatingOrGuessingAnOrder() = runTest {
+    @Test fun unknownPendingRefAutoReconcilesOnceOnWalletEntry() = runTest {
         val f = Fixture(backgroundScope)
         f.account.restoreAccount(); runCurrent()
         val binding = sessionBinding(Secret("wallet_resume_account_a"))
@@ -166,10 +166,11 @@ class WalletForegroundResumeTest {
         val owner = Owner().apply { start(AccountForegroundObserver(f.account)) }
         owner.browserReturn(); runCurrent()
         controller.loadWallet(); runCurrent(); controller.pollRecharge()
-        assertTrue(controller.pendingRecharge); assertNull(controller.recharge)
-        assertEquals(pending, f.recovery.read(binding, "recharge"))
-        assertEquals(0, f.posts); assertTrue(f.opened.isEmpty())
-        assertFalse(f.requests.any { it.first.contains("/coins/recharge/orders") })
+        // Wallet entry auto-reconciles the unknown create once with its original key; resume/poll do not re-post.
+        assertTrue(controller.pendingRecharge); assertEquals("recharge_fixture_order", controller.recharge?.orderRef)
+        assertEquals(pending.copy(resultRef = "recharge_fixture_order"), f.recovery.read(binding, "recharge"))
+        assertEquals(1, f.posts); assertTrue(f.opened.isEmpty())
+        assertEquals("wallet_unknown_key", JSONObject(f.requests.single { it.second != null }.second!!).getString("idempotencyKey"))
     }
 
     @Test fun failedOrMissingSessionValidationRevokesTheWalletWithoutDeletingAccountRecovery() = runTest {

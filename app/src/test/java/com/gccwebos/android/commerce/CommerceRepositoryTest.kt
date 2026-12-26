@@ -243,12 +243,12 @@ class CommerceRepositoryTest {
             assertEquals(status, repo.currentRecharge()!!.status)
             assertNull(status, repo.pending("recharge"))
         }
-        // Unpaid past its expiry window can never be paid again: cleared without user action.
+        // Non-terminal past expiry is NOT cleared by device clock; the server projection reports expired.
         val wire = Wire(); val store = Store(); val repo = repository(wire, store)
         store.save("account_a", PendingCommerce("recharge", null, topup.offerRef, "key_old", "recharge_fixture_order"))
         wire.replies += WireResponse(200, rechargeBody("pending", CommerceFixtures.instant))
         assertEquals("pending", repo.currentRecharge()!!.status)
-        assertNull(repo.pending("recharge"))
+        assertNotNull(repo.pending("recharge"))
     }
     @Test fun automaticRechargeKeepsStillPayableAndUnsettledRecords() = runTest {
         for (status in listOf("entry_ready", "payment_verified", "reconciliation_required")) {
@@ -283,11 +283,11 @@ class CommerceRepositoryTest {
             wire.replies += WireResponse(200, rechargeBody(status, CommerceFixtures.instant))
             repo.currentRecharge(); assertNotNull(status, repo.pending("recharge"))
         }
-        // created not yet expired is kept; created/entry_ready past expiry are cleared.
+        // created/entry_ready are kept regardless of the device clock; only server terminal clears.
         for ((status, expires, kept) in listOf(
             Triple("created", CommerceFixtures.expiresAt, true),
-            Triple("created", CommerceFixtures.instant, false),
-            Triple("entry_ready", CommerceFixtures.instant, false))) {
+            Triple("created", CommerceFixtures.instant, true),
+            Triple("entry_ready", CommerceFixtures.instant, true))) {
             val wire = Wire(); val store = Store(); val repo = repository(wire, store)
             store.save("account_a", PendingCommerce("recharge", null, topup.offerRef, "key_old", "recharge_fixture_order"))
             wire.replies += WireResponse(200, rechargeBody(status, expires))

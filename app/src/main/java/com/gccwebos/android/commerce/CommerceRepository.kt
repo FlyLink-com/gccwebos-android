@@ -147,7 +147,7 @@ class CommerceRepository(private val request: suspend (String, String?, String?)
      * Automatic reconciliation for the wallet screen and polling. A durable record without an order ref means the
      * create's outcome is unknown, so the SAME idempotency key is replayed: the server deduplicates it and answers
      * with the original order (never a second order or charge). The server's status then decides: a terminal
-     * order (credited / failed / expired) or an unpaid order past its expiry clears the local record so the
+     * order (credited / failed / expired) clears the local record so the
      * "上一笔充值" card heals itself; a still-payable order keeps its pointer and lives in 订单明细.
      */
     suspend fun currentRecharge(): RechargeOrder? = mutex.withLock {
@@ -162,9 +162,10 @@ class CommerceRepository(private val request: suspend (String, String?, String?)
         settleRecharge(record, if (record.resultRef == null) submitRecharge(record) else readRecharge(record))
     }
     private fun settleRecharge(record: PendingCommerce, order: RechargeOrder): RechargeOrder {
-        val deadUnpaid = order.status in setOf("created", "entry_ready", "pending") && now() >= order.expiresAt
+        // Terminal only, by server status (its projection already reads past-expiry unpaid as expired);
+        // never clear by device clock, which could drop a still-payable pointer.
         // Clear only if the durable pointer is still this same record (a newer order may have replaced it).
-        if ((order.terminal || deadUnpaid) && pending("recharge")?.key == record.key)
+        if (order.terminal && pending("recharge")?.key == record.key)
             recovery.clear(binding, "recharge")
         return order
     }

@@ -189,7 +189,10 @@ class CommerceJsonTest {
         val action = requireNotNull(withAggregate.nextAction)
         assertEquals(aggregate, action.aggregateUrl)
         assertEquals("$aggregate&m=wechat_pay", action.preferredUrl("wechat_pay"))
-        assertEquals("$aggregate&m=alipay", action.preferredUrl("alipay"))
+        // Alipay opens the gateway entry directly: the aggregate page re-requests the
+        // provider entry under the same order number and the provider rejects it as a
+        // duplicate, which surfaced as a 503 white page on device (2026-12-26).
+        assertEquals(action.url, action.preferredUrl("alipay"))
         assertFalse(action.toString().contains("synthetic-token"))
         assertTrue(CommerceJson.trustedAggregateUrl(aggregate))
         assertTrue(CommerceJson.trustedPaymentEntry("$aggregate&m=wechat_pay", "xsd_v1"))

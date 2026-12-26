@@ -70,16 +70,20 @@ data class RechargeOffer(
 
 /**
  * Payment URLs must remain transient and must not appear in generated debug strings.
- * [aggregateUrl] is the optional aggregate payment page for this order; when present and
- * trusted it is preferred over the gateway [url], with the chosen method appended as `m=`.
+ * [aggregateUrl] is the optional aggregate payment page for this order. It is only used for
+ * WeChat (whose gateway entry is a `weixin://` payload the aggregate page turns into a
+ * scannable flow); Alipay opens the gateway [url] directly, like the portals. Routing an
+ * Alipay order through the aggregate page makes the backend re-request the provider entry
+ * under the same provider order number, which the provider rejects as a duplicate order,
+ * and the aggregate page answers 503 "支付暂不可用，请稍后重试。" (Yi device, 2026-12-26).
  */
 class PaymentRedirect(val url: String, val expiresAt: Instant, val aggregateUrl: String? = null) {
     val type: String get() = "redirect"
 
-    /** The entry to open for [paymentMethod]: trusted aggregate page + `m=<method>`, else [url]. */
+    /** The entry to open for [paymentMethod]: WeChat via trusted aggregate page + `m=wechat_pay`, else [url]. */
     fun preferredUrl(paymentMethod: String): String {
+        if (paymentMethod != "wechat_pay") return url
         val aggregate = aggregateUrl?.takeIf { CommerceJson.trustedAggregateUrl(it) } ?: return url
-        if (paymentMethod !in setOf("alipay", "wechat_pay")) return url
         val existing = Regex("([?&])m=[^&]*").find(aggregate)
         return when {
             existing != null -> aggregate.replaceRange(existing.range, existing.groupValues[1] + "m=" + paymentMethod)

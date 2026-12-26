@@ -15,8 +15,8 @@ android {
         applicationId = "com.gccwebos.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.4.5"
+        versionCode = 13
+        versionName = "0.4.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["connectionAppLabel"] = "@string/app_name"
         val packagedEngine = listOf("arm64-v8a", "x86_64").all {

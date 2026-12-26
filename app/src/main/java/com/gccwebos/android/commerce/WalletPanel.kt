@@ -77,9 +77,11 @@ internal fun WalletPanel(account: AccountController, state: CommerceController, 
         BrandButton("查询到账状态", state::readRechargeStatus, enabled = !state.busy,
             modifier = Modifier.testTag("recharge-status-query"))
         TextButton(onClick = { state.abandonRecharge(now) }, enabled = !state.busy,
-            modifier = Modifier.heightIn(min = 48.dp).testTag("recharge-abandon")) { Text("清除此记录") }
+            colors = ButtonDefaults.textButtonColors(contentColor = Brand.Cyan),
+            modifier = Modifier.heightIn(min = 48.dp).testTag("recharge-abandon")) { Text("清除此记录", fontWeight = FontWeight.SemiBold) }
         TextButton(onClick = { recoveryConfirmation = true }, enabled = !state.busy,
-            modifier = Modifier.heightIn(min = 48.dp).testTag("recharge-recover")) { Text("恢复原创建请求") }
+            colors = ButtonDefaults.textButtonColors(contentColor = Brand.Cyan),
+            modifier = Modifier.heightIn(min = 48.dp).testTag("recharge-recover")) { Text("恢复原创建请求", fontWeight = FontWeight.SemiBold) }
     }
     flow.requestedPaymentFor?.let {
         SupportingText("已打开付款页面。付款结果请在「订单明细」查看。", Modifier.testTag("recharge-payment-requested"))

@@ -133,7 +133,7 @@ internal class CommerceController(private val account: AccountController, privat
         pendingPurchase = r.pending("purchase") != null; pendingRecharge = r.pending("recharge") != null
         // Reconcile money first; a broken catalog cannot preserve an old payment action.
         readPart({ r.currentPurchase() }) { purchase = it }
-        readPart({ r.currentRecharge() }) { recharge = it }
+        readPart({ r.currentRecharge() }) { recharge = it; pendingRecharge = r.pending("recharge") != null }
         readPart({ r.wallet() }, onFailure = { walletError = "余额查询失败，请重试。" }) { wallet = it; walletLoaded = true }
         readPart({ r.rechargeOffers() }, onFailure = { rechargeOffersError = "充值报价尚未读取，请重试。" }) { rechargeOffers = it; rechargeOffersLoaded = true }
         readPart({ r.loadModel() }, onFailure = { purchaseHistoryError = "订单类型未能读取，请重试查询。" }) { commerceModel = it }
@@ -152,13 +152,13 @@ internal class CommerceController(private val account: AccountController, privat
         val r = repository()
         readPart({ r.wallet() }, onFailure = { walletError = "余额查询失败，请重试。" }) { wallet = it; walletLoaded = true }
     }
-    /** Wallet and recharge reads do not depend on a purchase model or silently replay an unknown create. */
+    /** Wallet load reconciles an unknown recharge create with its original key; no purchase model needed. */
     fun loadWallet() = run {
         wallet = null; walletLoaded = false; walletError = null
         rechargeOffers = emptyList(); rechargeOffersLoaded = false; rechargeOffersError = null; recharge = null
         val r = repository()
         pendingRecharge = r.pending("recharge") != null
-        readPart({ r.currentRecharge() }) { recharge = it }
+        readPart({ r.currentRecharge() }) { recharge = it; pendingRecharge = r.pending("recharge") != null }
         readPart({ r.wallet() }, onFailure = { walletError = "余额查询失败，请重试。" }) { wallet = it; walletLoaded = true }
         readPart({ r.rechargeOffers() }, onFailure = { rechargeOffersError = "充值报价查询失败，请重试。" }) { rechargeOffers = it; rechargeOffersLoaded = true }
     }
@@ -295,14 +295,14 @@ internal class CommerceController(private val account: AccountController, privat
     fun queryRecharge() = run {
         recharge = null; wallet = null; walletLoaded = false; walletError = null
         val next = requireNotNull(repo).retryRecharge()
-        ensureCurrentSession(); recharge = next
+        ensureCurrentSession(); recharge = next; pendingRecharge = requireNotNull(repo).pending("recharge") != null
         val balance = requireNotNull(repo).wallet()
         ensureCurrentSession(); wallet = balance; walletLoaded = true
     }
     fun readRechargeStatus() = run {
         recharge = null
         val next = requireNotNull(repo).currentRecharge()
-        ensureCurrentSession(); recharge = next
+        ensureCurrentSession(); recharge = next; pendingRecharge = requireNotNull(repo).pending("recharge") != null
         if (next?.status == "credited") {
             wallet = null; walletLoaded = false; walletError = null
             readPart({ requireNotNull(repo).wallet() }, onFailure = { walletError = "Coins 已到账，余额尚未读取，请重试查询。" }) {
@@ -322,7 +322,7 @@ internal class CommerceController(private val account: AccountController, privat
             recharge = null // An unsuccessful read must not preserve an old payment action.
             val next = r.currentRecharge()
             ensureCurrentSession()
-            recharge = next
+            recharge = next; pendingRecharge = r.pending("recharge") != null
             if (next?.status == "credited") {
                 wallet = null; walletLoaded = false
                 val latest = requireNotNull(repo).wallet()

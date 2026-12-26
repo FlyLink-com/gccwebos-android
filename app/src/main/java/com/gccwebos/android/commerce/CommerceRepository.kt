@@ -40,6 +40,8 @@ class CommerceRepository(private val request: suspend (String, String?, String?)
     private val optionalRequest: (suspend (String) -> WireResponse)? = null) {
     private val mutex = Mutex()
     private var model: CommerceModel? = null
+    /** Key whose unknown create was already auto-replayed this session; polling must not re-post it every cycle. */
+    private var autoReplayedKey: String? = null
     suspend fun loadModel(): CommerceModel = CommerceJson.model(call("/api/portal/commerce/model")).also { model = it }
     suspend fun offers(): List<Offer> = CommerceJson.offers(call(requireNotNull(model).offersPath))
     /**
@@ -127,7 +129,7 @@ class CommerceRepository(private val request: suspend (String, String?, String?)
         pending("recharge") // An unreadable recovery store still blocks: the new key could not be kept durably.
         val record = PendingCommerce("recharge", null, offer.offerRef, newKey(), paymentMethod = paymentMethod)
         recovery.save(binding, record)
-        submitRecharge(record)
+        settleRecharge(record, submitRecharge(record))
     }
     /** User-triggered reconciliation only; unknown outcome retries the SAME idempotency key. */
     suspend fun retryPurchase(): PurchaseResult = mutex.withLock {
@@ -136,13 +138,36 @@ class CommerceRepository(private val request: suspend (String, String?, String?)
     }
     suspend fun retryRecharge(): RechargeOrder = mutex.withLock {
         val record = requireNotNull(pending("recharge"))
-        if (record.resultRef == null) submitRecharge(record) else readRecharge(record)
+        settleRecharge(record, if (record.resultRef == null) submitRecharge(record) else readRecharge(record))
     }
     suspend fun currentPurchase(): PurchaseResult? = mutex.withLock {
         pending("purchase")?.takeIf { it.resultRef != null }?.let { readPurchase(it) }
     }
+    /**
+     * Automatic reconciliation for the wallet screen and polling. A durable record without an order ref means the
+     * create's outcome is unknown, so the SAME idempotency key is replayed: the server deduplicates it and answers
+     * with the original order (never a second order or charge). The server's status then decides: a terminal
+     * order (credited / failed / expired) clears the local record so the
+     * "上一笔充值" card heals itself; a still-payable order keeps its pointer and lives in 订单明细.
+     */
     suspend fun currentRecharge(): RechargeOrder? = mutex.withLock {
-        pending("recharge")?.takeIf { it.resultRef != null }?.let { readRecharge(it) }
+        val record = pending("recharge") ?: return@withLock null
+        if (record.resultRef == null) {
+            // Auto-replay at most once per session per record: a replay that keeps failing (offer delisted,
+            // channel limit, key mismatch) must not become a 10-second polling mutation against the server
+            // and the payment channel. The explicit 查询/恢复 button (retryRecharge) can still replay any time.
+            if (autoReplayedKey == record.key) return@withLock null
+            autoReplayedKey = record.key
+        }
+        settleRecharge(record, if (record.resultRef == null) submitRecharge(record) else readRecharge(record))
+    }
+    private fun settleRecharge(record: PendingCommerce, order: RechargeOrder): RechargeOrder {
+        // Terminal only, by server status (its projection already reads past-expiry unpaid as expired);
+        // never clear by device clock, which could drop a still-payable pointer.
+        // Clear only if the durable pointer is still this same record (a newer order may have replaced it).
+        if (order.terminal && pending("recharge")?.key == record.key)
+            recovery.clear(binding, "recharge")
+        return order
     }
     private suspend fun submitPurchase(record: PendingCommerce): PurchaseResult {
         val selected = requireNotNull(record.model)

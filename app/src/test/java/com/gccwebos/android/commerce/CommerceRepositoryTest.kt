@@ -260,6 +260,42 @@ class CommerceRepositoryTest {
         }
     }
 
+    @Test fun automaticReplayHappensOncePerSessionButExplicitRetryStillReplays() = runTest {
+        val wire = Wire(); val store = Store(); val repo = repository(wire, store)
+        store.save("account_a", PendingCommerce("recharge", null, topup.offerRef, "key_old", paymentMethod = "alipay"))
+        wire.replies += WireResponse(503, """{"error":{"code":"offer_unavailable"}}""")
+        try { repo.currentRecharge(); fail() } catch (_: CommerceFailure) { }
+        assertNotNull(repo.pending("recharge"))
+        // Polling cycles must not re-post the failing create.
+        assertNull(repo.currentRecharge()); assertNull(repo.currentRecharge())
+        assertEquals(1, wire.calls.size)
+        // The explicit query/recovery path can still replay the same key.
+        wire.replies += WireResponse(201, CommerceFixtures.rechargeOrder)
+        assertEquals("recharge_fixture_order", repo.retryRecharge().orderRef)
+        assertEquals(listOf("key_old", "key_old"),
+            wire.calls.map { JSONObject(it.body!!).getString("idempotencyKey") })
+    }
+    @Test fun paidButUnsettledAndFreshCreatedRecordsSurviveExpiry() = runTest {
+        // payment_verified / reconciliation_required past expiry: paid money may still land, never clear.
+        for (status in listOf("payment_verified", "reconciliation_required")) {
+            val wire = Wire(); val store = Store(); val repo = repository(wire, store)
+            store.save("account_a", PendingCommerce("recharge", null, topup.offerRef, "key_old", "recharge_fixture_order"))
+            wire.replies += WireResponse(200, rechargeBody(status, CommerceFixtures.instant))
+            repo.currentRecharge(); assertNotNull(status, repo.pending("recharge"))
+        }
+        // created not yet expired is kept; created/entry_ready past expiry are cleared.
+        for ((status, expires, kept) in listOf(
+            Triple("created", CommerceFixtures.expiresAt, true),
+            Triple("created", CommerceFixtures.instant, false),
+            Triple("entry_ready", CommerceFixtures.instant, false))) {
+            val wire = Wire(); val store = Store(); val repo = repository(wire, store)
+            store.save("account_a", PendingCommerce("recharge", null, topup.offerRef, "key_old", "recharge_fixture_order"))
+            wire.replies += WireResponse(200, rechargeBody(status, expires))
+            repo.currentRecharge()
+            assertEquals("$status $expires", kept, repo.pending("recharge") != null)
+        }
+    }
+
     private val planState = """{"current":{"offerRef":"offer_fixture_plan","validUntil":"2026-10-30T00:00:00.000Z"},"pendingSwitch":null,"offers":[
         {"offerRef":"offer_fixture_plan","action":"current_renew","chargeUnits":10,"creditUnits":0,"effectiveAt":null,"reasonCode":null}]}"""
     private fun optionalRepository(wire: Wire, optional: suspend (String) -> WireResponse, store: Store = Store()) =

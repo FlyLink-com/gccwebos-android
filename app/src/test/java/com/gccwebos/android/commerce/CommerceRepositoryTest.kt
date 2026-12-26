@@ -37,10 +37,15 @@ class CommerceRepositoryTest {
     }
     private val quote get() = CommerceJson.quote(CommerceFixtures.quote, CommerceModel.LEGACY)
     private val topup get() = CommerceJson.rechargeOffers(CommerceFixtures.rechargeOffers).single()
-    @Test fun automaticRechargeReadNeverReplaysUnknownSubmissionAndStopsTerminalPolling() = runTest {
+    @Test fun automaticRechargeReconcilesUnknownSubmissionWithSameKeyAndStopsTerminalPolling() = runTest {
         val wire = Wire(); val store = Store(); val repo = repository(wire, store)
-        store.save("account_a", PendingCommerce("recharge", null, "offer_fixture", "key_fixture"))
-        assertNull(repo.currentRecharge()); assertTrue(wire.calls.isEmpty())
+        store.save("account_a", PendingCommerce("recharge", null, topup.offerRef, "key_fixture", paymentMethod = "alipay"))
+        wire.replies += WireResponse(201, CommerceFixtures.rechargeOrder)
+        val reconciled = repo.currentRecharge()
+        assertEquals("recharge_fixture_order", reconciled!!.orderRef)
+        assertEquals("key_fixture", JSONObject(wire.calls.single().body!!).getString("idempotencyKey"))
+        // Still payable: the pointer is kept (order lives in 订单明细), not cleared.
+        assertEquals("recharge_fixture_order", repo.pending("recharge")!!.resultRef)
         val order = CommerceJson.rechargeOrder(CommerceFixtures.rechargeOrder)
         for (status in listOf("credited", "failed_no_charge", "expired", "reconciliation_required")) assertFalse(order.copy(status = status).awaitingUpdate)
         for (status in listOf("entry_ready", "pending", "payment_verified")) assertTrue(order.copy(status = status).awaitingUpdate)
@@ -183,8 +188,7 @@ class CommerceRepositoryTest {
             try{repo.recharge(topup);fail()}catch(_:CancellationException){}catch(_:CommerceFailure){}
             assertNull(repo.pending("recharge")!!.resultRef)
             wire.observer=null;repo=repository(wire,store)
-            assertNull(repo.currentRecharge())
-            wire.replies+=WireResponse(201,CommerceFixtures.rechargeOrder);repo.retryRecharge()
+            wire.replies+=WireResponse(201,CommerceFixtures.rechargeOrder);repo.currentRecharge()
             assertEquals(listOf("operation_fixture","operation_fixture"),wire.calls.map{JSONObject(it.body!!).getString("idempotencyKey")})
         }
     }
@@ -224,6 +228,36 @@ class CommerceRepositoryTest {
         assertEquals(listOf("operation_fixture","operation_fixture"),
             wire.calls.map{JSONObject(it.body!!).getString("idempotencyKey")})
         assertTrue(requireNotNull(created.nextAction).preferredUrl("wechat_pay").endsWith("&m=wechat_pay"))
+    }
+
+    private fun rechargeBody(status: String, expiresAt: String = CommerceFixtures.expiresAt): String =
+        JSONObject(CommerceFixtures.rechargeOrder).also {
+            it.getJSONObject("recharge").getJSONObject("order").put("status", status).put("expiresAt", expiresAt)
+        }.toString()
+    @Test fun automaticRechargeClearsTerminalAndDeadUnpaidRecords() = runTest {
+        // Credited / failed / expired: server status wins, local record cleared.
+        for (status in listOf("credited", "failed_no_charge", "expired")) {
+            val wire = Wire(); val store = Store(); val repo = repository(wire, store)
+            store.save("account_a", PendingCommerce("recharge", null, topup.offerRef, "key_old", paymentMethod = "alipay"))
+            wire.replies += WireResponse(201, rechargeBody(status))
+            assertEquals(status, repo.currentRecharge()!!.status)
+            assertNull(status, repo.pending("recharge"))
+        }
+        // Unpaid past its expiry window can never be paid again: cleared without user action.
+        val wire = Wire(); val store = Store(); val repo = repository(wire, store)
+        store.save("account_a", PendingCommerce("recharge", null, topup.offerRef, "key_old", "recharge_fixture_order"))
+        wire.replies += WireResponse(200, rechargeBody("pending", CommerceFixtures.instant))
+        assertEquals("pending", repo.currentRecharge()!!.status)
+        assertNull(repo.pending("recharge"))
+    }
+    @Test fun automaticRechargeKeepsStillPayableAndUnsettledRecords() = runTest {
+        for (status in listOf("entry_ready", "payment_verified", "reconciliation_required")) {
+            val wire = Wire(); val store = Store(); val repo = repository(wire, store)
+            store.save("account_a", PendingCommerce("recharge", null, topup.offerRef, "key_old", "recharge_fixture_order"))
+            wire.replies += WireResponse(200, rechargeBody(status))
+            assertEquals(status, repo.currentRecharge()!!.status)
+            assertNotNull(status, repo.pending("recharge"))
+        }
     }
 
     private val planState = """{"current":{"offerRef":"offer_fixture_plan","validUntil":"2026-10-30T00:00:00.000Z"},"pendingSwitch":null,"offers":[

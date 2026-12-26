@@ -38,14 +38,17 @@ class CommerceWalletStateTest {
             }
         }, recovery, "synthetic_account", { now }, { "synthetic_key" })
 
-    @Test fun walletOnlyLoadHasNoPurchaseModelDependencyAndUnknownCreateNeverReplays() = runTest {
+    @Test fun walletOnlyLoadHasNoPurchaseModelDependencyAndUnknownCreateAutoReconciles() = runTest {
         val recovery = MemoryRecovery().apply { value = PendingCommerce("recharge", null, "recharge_fixture_10", "synthetic_key", null) }
         val calls = mutableListOf<Pair<String, String?>>()
         val state = CommerceController(account(this), this, recovery, initialRepository = repo(recovery, calls))
         state.loadWallet(); state.loadWallet(); runCurrent()
-        assertEquals(listOf("/api/portal/coins/wallet", "/api/portal/coins/recharge/offers"), calls.map { it.first })
-        assertTrue(calls.all { it.second == null }); assertTrue(state.walletLoaded); assertTrue(state.rechargeOffersLoaded)
-        assertEquals(20L, state.wallet!!.spendableUnits); assertTrue(state.pendingRecharge); assertNull(state.recharge)
+        // Entering the wallet reconciles the unknown create with its original key (server dedupes).
+        assertEquals(listOf("/api/portal/coins/recharge/orders", "/api/portal/coins/wallet", "/api/portal/coins/recharge/offers"), calls.map { it.first })
+        assertEquals("synthetic_key", JSONObject(calls.first().second!!).getString("idempotencyKey"))
+        assertTrue(state.walletLoaded); assertTrue(state.rechargeOffersLoaded)
+        assertEquals(20L, state.wallet!!.spendableUnits); assertTrue(state.pendingRecharge)
+        assertEquals("recharge_fixture_order", state.recharge!!.orderRef)
         assertNull(state.commerceModel); assertFalse(state.catalogLoaded); assertEquals("synthetic_key", recovery.value!!.key)
     }
     @Test fun readFailureIsUnknownWhileConfirmedZeroAndEmptyDirectoryAreDistinct() = runTest {
@@ -83,7 +86,8 @@ class CommerceWalletStateTest {
         }).apply { wallet = CommerceJson.wallet(CommerceFixtures.wallet); walletLoaded = true }
         state.readRechargeStatus(); runCurrent()
         assertEquals("credited", state.recharge!!.status); assertNull(state.wallet); assertFalse(state.walletLoaded)
-        assertNotNull(state.walletError); assertTrue(calls.all { it.second == null }); assertNotNull(recovery.value)
+        assertNotNull(state.walletError); assertTrue(calls.all { it.second == null })
+        assertNull(recovery.value); assertFalse(state.pendingRecharge) // credited settles and clears the record
     }
     @Test fun lateCreateAfterCancellationOrAccountReplacementCannotPublishPaymentAction() = runTest {
         for (cancelled in listOf(false, true)) {

@@ -119,13 +119,35 @@ jobs:
         id: build
         shell: bash
         run: |
-          set -euo pipefail
-          ./build.sh
-          ./gradlew --no-daemon --console=plain :app:assembleDebugAndroidTest 2>&1 | tee .build-output/android-test-build.log
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk | tee .build-output/apk-signature.log
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk | tee .build-output/test-apk-signature.log
-          sha256sum app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk | tee .build-output/apks.sha256
-          python3 scripts/collect_build_evidence.py | tee .build-output/manifest.log
+          # TEMP DIAGNOSTIC (PR #129 hang isolation): only testDebugUnitTest,
+          # with per-test logging and a thread dump on timeout. Reverted
+          # before merge; not part of the fix.
+          set -uo pipefail
+          printf '%s\n' 'allprojects { tasks.withType(Test).configureEach { testLogging { events "started", "passed", "failed", "skipped"; exceptionFormat "full" } } }' > /tmp/test-logging.init.gradle
+          setsid ./gradlew --no-daemon --console=plain --init-script /tmp/test-logging.init.gradle :app:testDebugUnitTest > /tmp/test.log 2>&1 &
+          GPID=$!
+          DEADLINE=$((SECONDS + 720))
+          while kill -0 "$GPID" 2>/dev/null; do
+            if [ "$SECONDS" -ge "$DEADLINE" ]; then
+              echo "=== DIAGNOSTIC TIMEOUT after 720s; thread dumps ==="
+              ps aux | grep -E 'java|gradle' | grep -v grep || true
+              for pid in $(pgrep -f java || true); do echo "--- jstack $pid ---"; jstack "$pid" 2>&1 | head -n 120 || true; done
+              kill -TERM -"$GPID" 2>/dev/null || true
+              sleep 5
+              kill -KILL -"$GPID" 2>/dev/null || true
+              echo "=== last test events ==="
+              grep -E 'STARTED|PASSED|FAILED|SKIPPED' /tmp/test.log | tail -n 40 || true
+              echo "=== test log tail ==="
+              tail -n 80 /tmp/test.log || true
+              exit 124
+            fi
+            sleep 15
+          done
+          wait "$GPID"; RC=$?
+          grep -E 'STARTED|PASSED|FAILED|SKIPPED' /tmp/test.log | tail -n 20 || true
+          tail -n 40 /tmp/test.log || true
+          echo "testDebugUnitTest exit=$RC"
+          exit "$RC"
       - name: Attach verified build artifacts
         if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -141,7 +163,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Install, launch and test the same APK on an emulator
-        if: steps.build.outcome == 'success'
+        if: false # TEMP DIAGNOSTIC PR #129
         shell: bash
         run: bash scripts/m0-emulator-smoke.sh
       # Full reports are ~140 MB per run. Keep them when something failed, or for an

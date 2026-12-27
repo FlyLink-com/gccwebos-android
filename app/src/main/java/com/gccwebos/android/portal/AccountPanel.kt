@@ -692,9 +692,13 @@ internal fun AccountPanel(state: AccountController, compactLogin: Boolean = fals
     var confirmLogout by remember { mutableStateOf(false) }
     var showForgot by remember(state) { mutableStateOf(false) }
     val forgotScope = rememberCoroutineScope()
-    val forgotFlow = remember(state) { PasswordFlowController(forgotScope,
-        forgotAction = state::forgotPassword, confirmAction = state::confirmForgotPassword,
-        changeAction = state::changePassword) }
+    val passwordTexts = rememberPasswordFlowTexts()
+    val passwordGuardStore = rememberPasswordResetGuardStore()
+    val forgotFlow = remember(state, passwordTexts, passwordGuardStore) {
+        PasswordFlowController(forgotScope,
+            forgotAction = state::forgotPassword, confirmAction = state::confirmForgotPassword,
+            changeAction = state::changePassword,
+            guardStore = passwordGuardStore, texts = passwordTexts) }
     var registering by remember(state, startRegistration) { mutableStateOf(startRegistration) }
     val registrationScope = rememberCoroutineScope()
     val registration = remember(state, registrationOverride) {
@@ -795,9 +799,13 @@ private fun CompactLoginPanel(state: AccountController) {
     var loginLease by remember(state) { mutableStateOf<Long?>(null) }
     var showForgot by remember(state) { mutableStateOf(false) }
     val forgotScope = rememberCoroutineScope()
-    val forgotFlow = remember(state) { PasswordFlowController(forgotScope,
-        forgotAction = state::forgotPassword, confirmAction = state::confirmForgotPassword,
-        changeAction = state::changePassword) }
+    val passwordTexts = rememberPasswordFlowTexts()
+    val passwordGuardStore = rememberPasswordResetGuardStore()
+    val forgotFlow = remember(state, passwordTexts, passwordGuardStore) {
+        PasswordFlowController(forgotScope,
+            forgotAction = state::forgotPassword, confirmAction = state::confirmForgotPassword,
+            changeAction = state::changePassword,
+            guardStore = passwordGuardStore, texts = passwordTexts) }
     DisposableEffect(state) {
         val lease = state.enterLoginForm()
         loginLease = lease
@@ -1024,9 +1032,11 @@ internal fun SecurityStatusPanel(state: AccountController, autoLoad: Boolean, re
     var confirmLogout by remember { mutableStateOf(false) }
     var showChangePassword by remember(state, state.authSessionGeneration) { mutableStateOf(false) }
     val changeScope = rememberCoroutineScope()
-    val changeFlow = remember(state, state.authSessionGeneration) { PasswordFlowController(changeScope,
-        forgotAction = state::forgotPassword, confirmAction = state::confirmForgotPassword,
-        changeAction = state::changePassword) }
+    val passwordTexts = rememberPasswordFlowTexts()
+    val changeFlow = remember(state, state.authSessionGeneration, passwordTexts) {
+        PasswordFlowController(changeScope,
+            forgotAction = state::forgotPassword, confirmAction = state::confirmForgotPassword,
+            changeAction = state::changePassword, texts = passwordTexts) }
     SectionCard(Modifier.testTag("account-security-state"), contentPadding = PaddingValues(horizontal = GccSpacing.Medium, vertical = GccSpacing.ExtraSmall),
         verticalSpacing = 0.dp) {
         if (status == null && state.busy) {

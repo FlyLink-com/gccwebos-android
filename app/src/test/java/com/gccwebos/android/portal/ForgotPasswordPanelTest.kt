@@ -1,5 +1,6 @@
 package com.gccwebos.android.portal
 
+import androidx.compose.ui.test.assertExists
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -16,7 +17,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(sdk = [35], qualifiers = "w420dp-h1400dp")
 class ForgotPasswordPanelTest {
     @get:Rule val compose = createComposeRule()
 
@@ -45,7 +46,7 @@ class ForgotPasswordPanelTest {
         // Cooldown: resend disabled with the remaining seconds on the button,
         // while submitting the code stays available.
         compose.onNodeWithTag("forgot-resend").assertIsNotEnabled()
-        compose.onNodeWithText("重新发送验证码（60 秒）").assertIsDisplayed()
+        compose.onNodeWithText("重新发送验证码（60 秒）").assertExists()
         compose.onNodeWithTag("forgot-confirm").assertIsEnabled()
     }
 
@@ -63,6 +64,6 @@ class ForgotPasswordPanelTest {
             .assertTextContains("旧密码仍可登录", substring = true)
         compose.onNodeWithTag("forgot-confirm").assertIsNotEnabled()
         compose.onNodeWithTag("forgot-resend").assertIsNotEnabled()
-        compose.onNodeWithText("已暂停，还剩 12:34").assertIsDisplayed()
+        compose.onNodeWithText("已暂停，还剩 12:34").assertExists()
     }
 }

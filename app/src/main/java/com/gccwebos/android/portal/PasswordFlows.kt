@@ -476,12 +476,18 @@ private fun FieldHint(text: String, tag: String) {
 internal fun ForgotPasswordPanel(flow: PasswordFlowController, onBack: () -> Unit) {
     val texts = flow.texts
     // Restore countdowns after recreation, then tick only while one is live.
+    // The tick count is bounded by the remaining time so the effect always
+    // terminates even if the clock does not advance (e.g. under test).
     LaunchedEffect(flow, flow.email) { flow.refreshGuard() }
     val guardActive = flow.sendCooldownSeconds > 0 || flow.blockedSeconds > 0
-    LaunchedEffect(flow, guardActive) {
-        while (guardActive) {
-            delay(500)
-            flow.refreshGuard()
+    LaunchedEffect(flow, flow.email, guardActive) {
+        if (guardActive) {
+            val ticks = maxOf(flow.sendCooldownSeconds, flow.blockedSeconds) * 2 + 4
+            repeat(ticks) {
+                delay(500)
+                flow.refreshGuard()
+                if (flow.sendCooldownSeconds == 0 && flow.blockedSeconds == 0) return@LaunchedEffect
+            }
         }
     }
     Column(Modifier.fillMaxWidth().testTag("forgot-password-panel"),

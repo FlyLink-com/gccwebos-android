@@ -532,8 +532,7 @@ internal fun rememberPasswordResetGuardStore(): PasswordResetGuardStore {
 @Composable
 private fun FieldHint(text: String, tag: String) {
     Text(text, color = Brand.Muted, style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.fillMaxWidth().testTag(tag)
-            .semantics { liveRegion = LiveRegionMode.None })
+        modifier = Modifier.fillMaxWidth().testTag(tag))
 }
 
 /** Countdown button labels; pure so the blocked/cooldown choice is unit-testable. */
@@ -595,7 +594,6 @@ internal fun ForgotPasswordPanel(flow: PasswordFlowController, onBack: () -> Uni
                 flow::sendCode,
                 enabled = flow.canSend && flow.email.isNotBlank(),
                 modifier = Modifier.testTag("forgot-send").semantics {
-                    liveRegion = LiveRegionMode.None
                     if (sendDescription != null) contentDescription = sendDescription
                 })
         } else if (!flow.done) {
@@ -614,7 +612,6 @@ internal fun ForgotPasswordPanel(flow: PasswordFlowController, onBack: () -> Uni
                 if (flow.blockedSeconds > 0) texts.blockedButton(flow.blockedSeconds) else texts.reset,
                 flow::confirmReset, enabled = flow.canConfirm,
                 modifier = Modifier.testTag("forgot-confirm").semantics {
-                    liveRegion = LiveRegionMode.None
                     if (blockedDescription != null) contentDescription = blockedDescription
                 })
             val resendDescription = countdownDescription(
@@ -622,7 +619,6 @@ internal fun ForgotPasswordPanel(flow: PasswordFlowController, onBack: () -> Uni
             TextButton(onClick = flow::sendCode, enabled = flow.canSend,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("forgot-resend")
                     .semantics {
-                        liveRegion = LiveRegionMode.None
                         if (resendDescription != null) contentDescription = resendDescription
                     }) {
                 Text(resendButtonLabel(texts, flow.sendCooldownSeconds, flow.blockedSeconds)) }

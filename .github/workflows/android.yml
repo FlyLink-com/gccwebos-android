@@ -122,6 +122,7 @@ jobs:
           # TEMP DIAGNOSTIC (PR #129 hang isolation): only testDebugUnitTest,
           # with per-test logging and a thread dump on timeout. Reverted
           # before merge; not part of the fix.
+          set +e
           set -uo pipefail
           printf '%s\n' 'allprojects { tasks.withType(Test).configureEach { testLogging { events "started", "passed", "failed", "skipped"; exceptionFormat "full" } } }' > /tmp/test-logging.init.gradle
           setsid ./gradlew --no-daemon --console=plain --init-script /tmp/test-logging.init.gradle :app:testDebugUnitTest > /tmp/test.log 2>&1 &

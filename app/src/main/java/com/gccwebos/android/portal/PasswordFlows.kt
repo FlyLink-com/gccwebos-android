@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -103,6 +104,15 @@ internal class PasswordFlowTexts(val english: Boolean) {
     val changeConfirm = if (english) "Confirm change" else "确认修改"
     val changeDone = if (english) "Password changed" else "密码已修改"
     val done = if (english) "Done" else "完成"
+    val changeRateLimited = if (english)
+        "Too many attempts. Please wait a while before trying to change your password again, " +
+            "and do not tap repeatedly."
+        else "操作次数过多，请稍等一会儿再修改密码，请勿连续点击。"
+    /** Stable screen-reader labels for countdown buttons (no per-second values). */
+    val cooldownDescription = if (english) "Please wait for the resend cooldown to finish"
+        else "请等待重发冷却结束"
+    val blockedDescription = if (english) "Paused after too many attempts"
+        else "操作次数过多，已暂停"
 
     fun sendIn(seconds: Int) = if (english) "Send code (${seconds}s)" else "发送验证码（${seconds} 秒）"
     fun resendIn(seconds: Int) = if (english) "Resend code (${seconds}s)" else "重新发送验证码（${seconds} 秒）"
@@ -183,13 +193,19 @@ internal object PasswordRequests {
      * Map a Cognito error to a UI-safe kind; server text is used only to
      * classify (e.g. password-history reuse) and is never echoed.
      */
-    fun failureKind(type: String, message: String = "", forChange: Boolean = false): PasswordFailure.Kind = when {
+    fun failureKind(type: String, message: String = "", forChange: Boolean = false,
+                    forConfirm: Boolean = false): PasswordFailure.Kind = when {
         "CodeMismatch" in type -> PasswordFailure.Kind.CODE_MISMATCH
         "ExpiredCode" in type -> PasswordFailure.Kind.CODE_EXPIRED
         "LimitExceeded" in type || "TooManyRequests" in type ||
             "TooManyFailedAttempts" in type -> PasswordFailure.Kind.RATE_LIMITED
+        "PasswordHistoryPolicyViolation" in type -> PasswordFailure.Kind.PASSWORD_REUSED
         "InvalidPassword" in type && isPasswordReuse(message) -> PasswordFailure.Kind.PASSWORD_REUSED
         "InvalidPassword" in type -> PasswordFailure.Kind.PASSWORD
+        // Confirm-side anti-enumeration: an unknown account must look exactly
+        // like a wrong code, never like "this email is not registered".
+        forConfirm && ("UserNotFound" in type || "NotAuthorized" in type) ->
+            PasswordFailure.Kind.CODE_MISMATCH
         "NotAuthorized" in type && forChange -> PasswordFailure.Kind.WRONG_CURRENT
         else -> PasswordFailure.Kind.UNAVAILABLE
     }
@@ -222,7 +238,7 @@ class HttpsPasswordGateway : PasswordGateway {
                 response.optString("__type"), response.optString("message")))
     }
     override suspend fun confirm(email: String, code: String, newPassword: String) {
-        call("ConfirmForgotPassword", PasswordRequests.confirm(email, code, newPassword))
+        call("ConfirmForgotPassword", PasswordRequests.confirm(email, code, newPassword), forConfirm = true)
     }
     override suspend fun change(refreshToken: Secret, current: String, newPassword: String) {
         val refreshed = call("InitiateAuth", PasswordRequests.refresh(refreshToken.value))
@@ -233,6 +249,7 @@ class HttpsPasswordGateway : PasswordGateway {
 
     /** Returns the parsed body on success (or a tolerated error body); throws otherwise. */
     private suspend fun call(action: String, body: JSONObject, forChange: Boolean = false,
+                             forConfirm: Boolean = false,
                              tolerateUserNotFound: Boolean = false): JSONObject? = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(PortalCognitoConfig.ENDPOINT)
             .header("Content-Type", "application/x-amz-json-1.1")
@@ -248,7 +265,7 @@ class HttpsPasswordGateway : PasswordGateway {
                 if (tolerateUserNotFound && PasswordRequests.isUserNotFound(parsed.optString("__type")))
                     return@use parsed
                 throw PasswordFailure(PasswordRequests.failureKind(
-                    parsed.optString("__type"), parsed.optString("message"), forChange))
+                    parsed.optString("__type"), parsed.optString("message"), forChange, forConfirm))
             }
         } catch (_: IOException) { throw PasswordFailure(PasswordFailure.Kind.NETWORK) }
     }
@@ -273,6 +290,8 @@ internal object PasswordRules {
 internal data class PasswordResetGuard(
     val sendAvailableAtMillis: Long = 0L,
     val blockedUntilMillis: Long = 0L,
+    val lastSentAtMillis: Long = 0L,
+    val resetCompletedAtMillis: Long = 0L,
 )
 
 internal interface PasswordResetGuardStore {
@@ -292,9 +311,13 @@ internal class SharedPrefsPasswordResetGuardStore(context: Context) : PasswordRe
         .getSharedPreferences("forgot_password_guard", Context.MODE_PRIVATE)
 
     override fun load(emailHash: String): PasswordResetGuard? {
-        val send = prefs.getLong("send_$emailHash", 0L)
-        val blocked = prefs.getLong("blocked_$emailHash", 0L)
-        return if (send == 0L && blocked == 0L) null else PasswordResetGuard(send, blocked)
+        val guard = PasswordResetGuard(
+            sendAvailableAtMillis = prefs.getLong("send_$emailHash", 0L),
+            blockedUntilMillis = prefs.getLong("blocked_$emailHash", 0L),
+            lastSentAtMillis = prefs.getLong("sent_$emailHash", 0L),
+            resetCompletedAtMillis = prefs.getLong("done_$emailHash", 0L),
+        )
+        return if (guard == PasswordResetGuard()) null else guard
     }
 
     override fun save(emailHash: String, guard: PasswordResetGuard) {
@@ -302,10 +325,18 @@ internal class SharedPrefsPasswordResetGuardStore(context: Context) : PasswordRe
         val editor = prefs.edit()
         for (key in prefs.all.keys) {
             val value = prefs.getLong(key, 0L)
-            if (value in 1..now) editor.remove(key)
+            val expired = when {
+                key.startsWith("send_") || key.startsWith("blocked_") -> value in 1..now
+                // sent_/done_ are event timestamps, kept a day for the
+                // completed-reset check; they are not deadlines.
+                else -> value in 1..(now - 24 * 60 * 60_000L)
+            }
+            if (expired) editor.remove(key)
         }
         editor.putLong("send_$emailHash", guard.sendAvailableAtMillis)
             .putLong("blocked_$emailHash", guard.blockedUntilMillis)
+            .putLong("sent_$emailHash", guard.lastSentAtMillis)
+            .putLong("done_$emailHash", guard.resetCompletedAtMillis)
             .commit()
     }
 }
@@ -341,12 +372,18 @@ internal class PasswordFlowController(
     var sendCooldownSeconds by mutableStateOf(0); private set
     /** Seconds left in the local pause after a rate-limit answer. */
     var blockedSeconds by mutableStateOf(0); private set
+    /** Guard deadlines for the current email; the panel ticker keys on these
+     *  so a newly imposed/extended pause restarts the countdown effect. */
+    var sendAvailableAtMillis by mutableStateOf(0L); private set
+    var blockedUntilMillis by mutableStateOf(0L); private set
 
     val canSend: Boolean get() = !busy && !done && sendCooldownSeconds == 0 && blockedSeconds == 0
     val canConfirm: Boolean get() = !busy && !done && blockedSeconds == 0
 
     /** Email whose in-flight forgot/confirm a rate-limit answer would pause. */
     private var guardEmail: String? = null
+    /** Normalized email the visible code fields/notice belong to. */
+    private var contextEmail: String? = null
 
     fun updateEmail(value: String) {
         email = value
@@ -357,37 +394,57 @@ internal class PasswordFlowController(
     fun refreshGuard() {
         val target = try { PasswordRules.email(email) } catch (_: PasswordFailure) { null }
         if (target == null) {
-            sendCooldownSeconds = 0; blockedSeconds = 0; return
+            sendCooldownSeconds = 0; blockedSeconds = 0
+            sendAvailableAtMillis = 0L; blockedUntilMillis = 0L; return
         }
+        if (contextEmail != null && target != contextEmail) {
+            // Switching email isolates the flow: a code sent to the old email
+            // must never be submittable against the new one (that would burn
+            // the new account's shared allowance on a guaranteed mismatch).
+            codeSent = false; notice = null; error = null
+            code = ""; newPassword = ""; confirmPassword = ""
+        }
+        contextEmail = target
         applyGuard(target)
     }
 
     private fun applyGuard(target: String) {
         val guard = guardStore.load(passwordResetEmailHash(target))
         val now = nowMillis()
-        sendCooldownSeconds = remainingSeconds(guard?.sendAvailableAtMillis ?: 0L, now)
-        blockedSeconds = remainingSeconds(guard?.blockedUntilMillis ?: 0L, now)
+        sendAvailableAtMillis = guard?.sendAvailableAtMillis ?: 0L
+        blockedUntilMillis = guard?.blockedUntilMillis ?: 0L
+        sendCooldownSeconds = remainingSeconds(sendAvailableAtMillis, now)
+        blockedSeconds = remainingSeconds(blockedUntilMillis, now)
         // A live cooldown/block means a code was already sent for this email,
-        // so after page/process recreation the code fields come back too.
-        if ((sendCooldownSeconds > 0 || blockedSeconds > 0) && !done) codeSent = true
+        // so after page/process recreation the code fields come back too —
+        // unless that code already completed a reset, in which case reopening
+        // during the cooldown must not resurrect the code fields.
+        val completedSinceSend = guard != null && guard.lastSentAtMillis > 0L &&
+            guard.resetCompletedAtMillis >= guard.lastSentAtMillis
+        if ((sendCooldownSeconds > 0 || blockedSeconds > 0) && !done && !completedSinceSend)
+            codeSent = true
     }
 
     private fun remainingSeconds(deadlineMillis: Long, now: Long): Int =
         if (deadlineMillis <= now) 0 else ((deadlineMillis - now + 999) / 1000).toInt()
 
-    private fun saveGuard(target: String, sendAvailableAt: Long? = null, blockedUntil: Long? = null) {
+    private fun saveGuard(target: String, sendAvailableAt: Long? = null, blockedUntil: Long? = null,
+                          lastSentAt: Long? = null, resetCompletedAt: Long? = null) {
         val hash = passwordResetEmailHash(target)
         val existing = guardStore.load(hash) ?: PasswordResetGuard()
         guardStore.save(hash, PasswordResetGuard(
             sendAvailableAtMillis = maxOf(existing.sendAvailableAtMillis, sendAvailableAt ?: 0L),
             blockedUntilMillis = maxOf(existing.blockedUntilMillis, blockedUntil ?: 0L),
+            lastSentAtMillis = maxOf(existing.lastSentAtMillis, lastSentAt ?: 0L),
+            resetCompletedAtMillis = maxOf(existing.resetCompletedAtMillis, resetCompletedAt ?: 0L),
         ))
+        contextEmail = target
         applyGuard(target)
     }
 
     fun sendCode() = run {
         val target = PasswordRules.email(email); email = target; guardEmail = target
-        applyGuard(target)
+        contextEmail = target; applyGuard(target)
         if (blockedSeconds > 0) {
             error = texts.failure(PasswordFailure.Kind.RATE_LIMITED); return@run
         }
@@ -395,13 +452,14 @@ internal class PasswordFlowController(
             error = texts.cooldownError(sendCooldownSeconds); return@run
         }
         forgotAction(target); codeSent = true
-        saveGuard(target, sendAvailableAt = nowMillis() + PASSWORD_SEND_COOLDOWN_MILLIS)
+        val sentAt = nowMillis()
+        saveGuard(target, sendAvailableAt = sentAt + PASSWORD_SEND_COOLDOWN_MILLIS, lastSentAt = sentAt)
         notice = texts.sentNotice
     }
 
     fun confirmReset() = run {
         val target = PasswordRules.email(email); email = target; guardEmail = target
-        applyGuard(target)
+        contextEmail = target; applyGuard(target)
         if (blockedSeconds > 0) {
             error = texts.failure(PasswordFailure.Kind.RATE_LIMITED); return@run
         }
@@ -411,10 +469,12 @@ internal class PasswordFlowController(
         // not force retyping (and retyping invites more attempts).
         confirmAction(target, submittedCode, submittedNew)
         code = ""; newPassword = ""; confirmPassword = ""
+        codeSent = false
+        saveGuard(target, resetCompletedAt = nowMillis())
         done = true; notice = texts.resetDone
     }
 
-    fun change() = run {
+    fun change() = run(rateLimitedMessage = texts.changeRateLimited) {
         val submittedCurrent = normalizedLoginPassword(currentPassword)
         if (submittedCurrent.isEmpty()) throw PasswordFailure(PasswordFailure.Kind.WRONG_CURRENT)
         val submittedNew = PasswordRules.newPassword(newPassword, confirmPassword)
@@ -431,7 +491,7 @@ internal class PasswordFlowController(
         refreshGuard()
     }
 
-    private fun run(action: suspend () -> Unit) {
+    private fun run(rateLimitedMessage: String? = null, action: suspend () -> Unit) {
         if (busy) return
         busy = true; error = null; notice = null
         guardEmail = null
@@ -443,7 +503,9 @@ internal class PasswordFlowController(
                         saveGuard(target, blockedUntil = nowMillis() + PASSWORD_RATE_LIMIT_BLOCK_MILLIS)
                     }
                 }
-                error = texts.failure(failure.kind)
+                error = if (failure.kind == PasswordFailure.Kind.RATE_LIMITED &&
+                        rateLimitedMessage != null) rateLimitedMessage
+                    else texts.failure(failure.kind)
             }
             catch (_: PortalFailure) { error = texts.failure(PasswordFailure.Kind.UNAVAILABLE) }
             catch (cancelled: CancellationException) { throw cancelled }
@@ -465,11 +527,36 @@ internal fun rememberPasswordResetGuardStore(): PasswordResetGuardStore {
     return remember(context) { SharedPrefsPasswordResetGuardStore(context) }
 }
 
-/** Always-visible helper text under a field; plain text so screen readers reach it. */
+/** Always-visible helper text under a field; plain text so screen readers reach it.
+ *  Never a live region: countdown hints must not be re-announced every second. */
 @Composable
 private fun FieldHint(text: String, tag: String) {
     Text(text, color = Brand.Muted, style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.fillMaxWidth().testTag(tag))
+        modifier = Modifier.fillMaxWidth().testTag(tag)
+            .semantics { liveRegion = LiveRegionMode.None })
+}
+
+/** Countdown button labels; pure so the blocked/cooldown choice is unit-testable. */
+internal fun sendButtonLabel(texts: PasswordFlowTexts, cooldownSeconds: Int, blockedSeconds: Int): String = when {
+    blockedSeconds > 0 -> texts.blockedButton(blockedSeconds)
+    cooldownSeconds > 0 -> texts.sendIn(cooldownSeconds)
+    else -> texts.send
+}
+
+internal fun resendButtonLabel(texts: PasswordFlowTexts, cooldownSeconds: Int, blockedSeconds: Int): String = when {
+    blockedSeconds > 0 -> texts.blockedButton(blockedSeconds)
+    cooldownSeconds > 0 -> texts.resendIn(cooldownSeconds)
+    else -> texts.resend
+}
+
+/** Stable screen-reader description for a countdown button, or null when idle.
+ *  Keeps the per-second value out of announcements; the blocked hint text
+ *  still carries the remaining time for anyone who navigates to it. */
+internal fun countdownDescription(texts: PasswordFlowTexts, cooldownSeconds: Int,
+                                  blockedSeconds: Int): String? = when {
+    blockedSeconds > 0 -> texts.blockedDescription
+    cooldownSeconds > 0 -> texts.cooldownDescription
+    else -> null
 }
 
 @Composable
@@ -480,7 +567,10 @@ internal fun ForgotPasswordPanel(flow: PasswordFlowController, onBack: () -> Uni
     // terminates even if the clock does not advance (e.g. under test).
     LaunchedEffect(flow, flow.email) { flow.refreshGuard() }
     val guardActive = flow.sendCooldownSeconds > 0 || flow.blockedSeconds > 0
-    LaunchedEffect(flow, flow.email, guardActive) {
+    // Key on the deadlines themselves: submitting during the cooldown can
+    // impose a 15-minute block, and the ticker must restart for the longer
+    // deadline instead of freezing when the original cooldown ticks run out.
+    LaunchedEffect(flow, flow.email, flow.sendAvailableAtMillis, flow.blockedUntilMillis) {
         if (guardActive) {
             val ticks = maxOf(flow.sendCooldownSeconds, flow.blockedSeconds) * 2 + 4
             repeat(ticks) {
@@ -498,15 +588,16 @@ internal fun ForgotPasswordPanel(flow: PasswordFlowController, onBack: () -> Uni
             enabled = !flow.busy && !flow.done, keyboardType = KeyboardType.Email)
         FieldHint(texts.emailHint, "forgot-email-hint")
         if (!flow.codeSent) {
+            val sendDescription = countdownDescription(
+                texts, flow.sendCooldownSeconds, flow.blockedSeconds)
             BrandButton(
-                when {
-                    flow.blockedSeconds > 0 -> texts.blockedButton(flow.blockedSeconds)
-                    flow.sendCooldownSeconds > 0 -> texts.sendIn(flow.sendCooldownSeconds)
-                    else -> texts.send
-                },
+                sendButtonLabel(texts, flow.sendCooldownSeconds, flow.blockedSeconds),
                 flow::sendCode,
                 enabled = flow.canSend && flow.email.isNotBlank(),
-                modifier = Modifier.testTag("forgot-send"))
+                modifier = Modifier.testTag("forgot-send").semantics {
+                    liveRegion = LiveRegionMode.None
+                    if (sendDescription != null) contentDescription = sendDescription
+                })
         } else if (!flow.done) {
             CompactLoginField(flow.code, { flow.code = it }, texts.codeLabel, "forgot-code",
                 enabled = !flow.busy, keyboardType = KeyboardType.NumberPassword)
@@ -518,14 +609,23 @@ internal fun ForgotPasswordPanel(flow: PasswordFlowController, onBack: () -> Uni
             CompactLoginField(flow.confirmPassword, { flow.confirmPassword = it },
                 texts.confirmPasswordLabel, "forgot-confirm-password", enabled = !flow.busy,
                 keyboardType = KeyboardType.Password, password = true)
+            val blockedDescription = countdownDescription(texts, 0, flow.blockedSeconds)
             BrandButton(
                 if (flow.blockedSeconds > 0) texts.blockedButton(flow.blockedSeconds) else texts.reset,
                 flow::confirmReset, enabled = flow.canConfirm,
-                modifier = Modifier.testTag("forgot-confirm"))
+                modifier = Modifier.testTag("forgot-confirm").semantics {
+                    liveRegion = LiveRegionMode.None
+                    if (blockedDescription != null) contentDescription = blockedDescription
+                })
+            val resendDescription = countdownDescription(
+                texts, flow.sendCooldownSeconds, flow.blockedSeconds)
             TextButton(onClick = flow::sendCode, enabled = flow.canSend,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("forgot-resend")) {
-                Text(if (flow.sendCooldownSeconds > 0) texts.resendIn(flow.sendCooldownSeconds)
-                    else texts.resend) }
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("forgot-resend")
+                    .semantics {
+                        liveRegion = LiveRegionMode.None
+                        if (resendDescription != null) contentDescription = resendDescription
+                    }) {
+                Text(resendButtonLabel(texts, flow.sendCooldownSeconds, flow.blockedSeconds)) }
         }
         if (flow.blockedSeconds > 0 && !flow.done)
             FieldHint(texts.blockedHint(flow.blockedSeconds), "forgot-blocked-hint")

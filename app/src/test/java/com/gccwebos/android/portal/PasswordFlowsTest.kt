@@ -262,6 +262,141 @@ class PasswordFlowsTest {
     }
 
 
+    @Test fun historyExceptionAndConfirmAntiEnumerationMapping() {
+        assertEquals(PasswordFailure.Kind.PASSWORD_REUSED, PasswordRequests.failureKind(
+            "PasswordHistoryPolicyViolationException"))
+        assertEquals(PasswordFailure.Kind.PASSWORD_REUSED, PasswordRequests.failureKind(
+            "PasswordHistoryPolicyViolationException", "anything", forConfirm = true))
+        // Confirm side: unknown account looks exactly like a wrong code.
+        assertEquals(PasswordFailure.Kind.CODE_MISMATCH, PasswordRequests.failureKind(
+            "UserNotFoundException", forConfirm = true))
+        assertEquals(PasswordFailure.Kind.CODE_MISMATCH, PasswordRequests.failureKind(
+            "NotAuthorizedException", forConfirm = true))
+        assertEquals(passwordFailureMessage(PasswordFailure.Kind.CODE_MISMATCH),
+            PasswordFlowTexts.ZH.failure(PasswordRequests.failureKind(
+                "UserNotFoundException", forConfirm = true)))
+        // Outside confirm, UserNotFound is not re-labelled as a code error
+        // (forgot tolerates it as success in the gateway instead).
+        assertEquals(PasswordFailure.Kind.UNAVAILABLE,
+            PasswordRequests.failureKind("UserNotFoundException"))
+    }
+
+    @Test fun emailSwitchIsolatesCodeFieldsAndNotice() = runBlocking {
+        var now = 5_000_000L
+        val store = MemoryPasswordResetGuardStore()
+        var confirms = 0
+        val flow = PasswordFlowController(CoroutineScope(Dispatchers.Unconfined),
+            forgotAction = {}, confirmAction = { _, _, _ -> confirms++ }, changeAction = { _, _ -> },
+            guardStore = store, nowMillis = { now })
+        flow.updateEmail("a@example.com"); flow.sendCode()
+        assertTrue(flow.codeSent); assertTrue(flow.notice!!.contains("已发送"))
+        flow.code = "123456"; flow.newPassword = "NewPass1!"; flow.confirmPassword = "NewPass1!"
+        // Switching email must not let the old code be submitted against it.
+        flow.updateEmail("b@example.com")
+        assertFalse(flow.codeSent); assertNull(flow.notice); assertNull(flow.error)
+        assertEquals("", flow.code); assertEquals("", flow.newPassword)
+        assertEquals("", flow.confirmPassword)
+        assertEquals(0, flow.sendCooldownSeconds); assertTrue(flow.canSend)
+        // Switching back restores the guard (cooldown + code fields) but not
+        // the typed code or the old notice.
+        flow.updateEmail("a@example.com")
+        assertTrue(flow.codeSent); assertEquals(60, flow.sendCooldownSeconds)
+        assertEquals("", flow.code); assertNull(flow.notice)
+        assertEquals(0, confirms)
+    }
+
+    @Test fun blockImposedDuringCooldownExtendsDeadlineAndKeepsCounting() = runBlocking {
+        var now = 6_000_000L
+        val store = MemoryPasswordResetGuardStore()
+        val flow = PasswordFlowController(CoroutineScope(Dispatchers.Unconfined),
+            forgotAction = {},
+            confirmAction = { _, _, _ -> throw PasswordFailure(PasswordFailure.Kind.RATE_LIMITED) },
+            changeAction = { _, _ -> }, guardStore = store, nowMillis = { now })
+        flow.updateEmail("a@example.com"); flow.sendCode()
+        assertEquals(60, flow.sendCooldownSeconds); assertEquals(0, flow.blockedSeconds)
+        val cooldownDeadline = flow.sendAvailableAtMillis
+        assertEquals(now + 60_000, cooldownDeadline); assertEquals(0L, flow.blockedUntilMillis)
+        // Submit during cooldown -> rate limited -> 15-minute block. The
+        // blocked deadline (the panel ticker key) must move past the
+        // cooldown deadline so the countdown does not freeze at ~62s.
+        flow.code = "123456"; flow.newPassword = "NewPass1!"; flow.confirmPassword = "NewPass1!"
+        flow.confirmReset()
+        assertEquals(900, flow.blockedSeconds)
+        assertEquals(now + 900_000, flow.blockedUntilMillis)
+        assertTrue(flow.blockedUntilMillis > cooldownDeadline)
+        assertFalse(flow.canConfirm); assertFalse(flow.canSend)
+        now += 70_000; flow.refreshGuard()
+        assertEquals(0, flow.sendCooldownSeconds)
+        assertEquals(830, flow.blockedSeconds)
+        assertFalse(flow.canConfirm)
+        now += 830_000; flow.refreshGuard()
+        assertEquals(0, flow.blockedSeconds); assertTrue(flow.canConfirm)
+    }
+
+    @Test fun completedResetDoesNotResurrectCodeFieldsDuringCooldown() = runBlocking {
+        var now = 7_000_000L
+        val store = MemoryPasswordResetGuardStore()
+        var sends = 0
+        val flow = PasswordFlowController(CoroutineScope(Dispatchers.Unconfined),
+            forgotAction = { sends++ }, confirmAction = { _, _, _ -> }, changeAction = { _, _ -> },
+            guardStore = store, nowMillis = { now })
+        flow.updateEmail("a@example.com"); flow.sendCode()
+        flow.code = "123456"; flow.newPassword = "NewPass1!"; flow.confirmPassword = "NewPass1!"
+        now += 10_000; flow.confirmReset()
+        assertTrue(flow.done); assertFalse(flow.codeSent)
+        // Reopen within the send cooldown: no code fields, but resend is
+        // still cooling down.
+        flow.reset(); flow.updateEmail("a@example.com")
+        assertFalse(flow.done); assertFalse(flow.codeSent)
+        assertEquals(50, flow.sendCooldownSeconds); assertFalse(flow.canSend)
+        // Recreation over the same store behaves the same.
+        val recreated = PasswordFlowController(CoroutineScope(Dispatchers.Unconfined),
+            forgotAction = { sends++ }, confirmAction = { _, _, _ -> }, changeAction = { _, _ -> },
+            guardStore = store, nowMillis = { now })
+        recreated.updateEmail("a@example.com")
+        assertFalse(recreated.codeSent); assertEquals(50, recreated.sendCooldownSeconds)
+        // After cooldown a fresh send works and brings the fields back.
+        now += 50_000; recreated.refreshGuard()
+        assertTrue(recreated.canSend)
+        recreated.sendCode()
+        assertEquals(2, sends); assertTrue(recreated.codeSent)
+        assertEquals(60, recreated.sendCooldownSeconds)
+    }
+
+    @Test fun changeRateLimitedWordingIsDistinct() = runBlocking {
+        val flow = PasswordFlowController(CoroutineScope(Dispatchers.Unconfined),
+            forgotAction = {}, confirmAction = { _, _, _ -> },
+            changeAction = { _, _ -> throw PasswordFailure(PasswordFailure.Kind.RATE_LIMITED) })
+        flow.currentPassword = "OldPass1!"; flow.newPassword = "NewPass1!"
+        flow.confirmPassword = "NewPass1!"
+        flow.change()
+        assertEquals(PasswordFlowTexts.ZH.changeRateLimited, flow.error)
+        assertFalse(flow.error!!.contains("旧密码仍可登录"))
+        assertFalse(flow.error!!.contains("共用限额"))
+        // Inputs retained on failure, as with reset.
+        assertEquals("OldPass1!", flow.currentPassword)
+        assertEquals("NewPass1!", flow.newPassword)
+    }
+
+    @Test fun countdownLabelsAndDescriptions() {
+        val zh = PasswordFlowTexts.ZH; val en = PasswordFlowTexts.EN
+        assertEquals("重新发送验证码（42 秒）", resendButtonLabel(zh, 42, 0))
+        // Blocked wins over cooldown on the resend button too.
+        assertEquals("已暂停，还剩 12:34", resendButtonLabel(zh, 42, 754))
+        assertEquals("已暂停，还剩 12:34", sendButtonLabel(zh, 42, 754))
+        assertEquals(zh.resend, resendButtonLabel(zh, 0, 0))
+        assertEquals(zh.send, sendButtonLabel(zh, 0, 0))
+        assertTrue(resendButtonLabel(en, 42, 754).contains("12:34"))
+        // Screen-reader descriptions are stable (no per-second values).
+        assertEquals(zh.blockedDescription, countdownDescription(zh, 42, 754))
+        assertEquals(zh.cooldownDescription, countdownDescription(zh, 42, 0))
+        assertNull(countdownDescription(zh, 0, 0))
+        assertFalse(zh.blockedDescription.any { it.isDigit() })
+        assertFalse(zh.cooldownDescription.any { it.isDigit() })
+        assertFalse(en.blockedDescription.any { it.isDigit() })
+    }
+
+
     private fun kindOf(block: () -> Unit): PasswordFailure.Kind =
         try { block(); error("expected PasswordFailure") } catch (failure: PasswordFailure) { failure.kind }
 }

@@ -63,6 +63,10 @@ class NodeForegroundRecoveryUiTest {
         }
         val wire = object : PortalTransport {
             override suspend fun request(path: String, body: String?, session: Secret?): WireResponse {
+                // Notification unread refresh rides along with foreground
+                // revalidation; answer it empty, it is not an overview read.
+                if (path.startsWith("/api/portal/notifications"))
+                    return WireResponse(200, """{"unreadCount":0,"notifications":[],"nextCursor":null}""")
                 assertEquals("Only overview GETs may validate or refresh this saved account",
                     "/api/portal/resources/current/overview", path)
                 assertNull("Navigation must not send a POST", body)

@@ -59,8 +59,11 @@ class NotificationUiTest {
         compose.onNodeWithTag("badge-cap").assertIsDisplayed()
         compose.onNodeWithText("99+").assertIsDisplayed()
         compose.onNodeWithTag("badge-zero").assertDoesNotExist()
-        compose.onNodeWithTag("mine-notifications-badge").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("5").assertIsDisplayed()
+        // The badge sits inside the MineMenuRow TextButton, whose merged
+        // semantics swallow child tags/text; look in the unmerged tree.
+        compose.onNodeWithTag("mine-notifications-badge", useUnmergedTree = true)
+            .performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("5", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test fun listPinsVersionEntryWithDownloadButtonAndOpensOrders() {
@@ -92,7 +95,9 @@ class NotificationUiTest {
         compose.onNodeWithTag("notification-download-ver1").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("notification-download-ver1").assertIsDisplayed()
         compose.onNodeWithTag("notification-order1").performScrollTo()
-        compose.onNodeWithTag("notification-unread-order1").assertExists()
+        // The unread dot sits inside the clickable row card, whose merged
+        // semantics swallow child tags; look in the unmerged tree.
+        compose.onNodeWithTag("notification-unread-order1", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("notification-order1").performClick()
         compose.waitForIdle()
         assertEquals("ord_1", openedOrder)

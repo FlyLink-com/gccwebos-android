@@ -113,6 +113,7 @@ class NotificationControllerTest {
         }
         fixture.controller.refreshUnread(); runCurrent()
         // Same controller, new auth generation: the in-flight result is stale.
+        // (A real identity switch also clear()s first, in AccountController.)
         fixture.account.authSessionGeneration++
         gate.complete(Unit); runCurrent()
         assertEquals(0, fixture.controller.unreadCount)
@@ -316,5 +317,102 @@ class NotificationControllerTest {
         gate.complete(Unit); runCurrent()
         assertEquals(0, fixture.controller.unreadCount)
         assertTrue(fixture.controller.items.single().read)
+    }
+
+    @Test fun sameAccountForegroundRevalidationKeepsCountAndListWhenRefreshFails() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var gated = false
+        var failing = false
+        var unread = 2
+        val fixture = Fixture(this) { path, _ ->
+            when {
+                failing -> WireResponse(503, "")
+                path.startsWith(NotificationJson.UNREAD_COUNT) -> {
+                    if (gated) withContext(NonCancellable) { gate.await() }
+                    WireResponse(200, """{"unreadCount":${if (gated) 7 else unread}}""")
+                }
+                else -> WireResponse(200,
+                    """{"notifications":[${row("n1")},${row("n2")}],"nextCursor":null,"unreadCount":2}""")
+            }
+        }
+        fixture.controller.loadFirst(); runCurrent()
+        assertEquals(2, fixture.controller.unreadCount)
+        // A refresh dispatched before revalidation is dropped as stale, but
+        // the same account's count/list are not cleared with it.
+        gated = true
+        fixture.controller.refreshUnread(); runCurrent()
+        fixture.account.authSessionGeneration++ // acceptAuthenticated, same identity: no clear()
+        gate.complete(Unit); runCurrent()
+        assertEquals(2, fixture.controller.unreadCount)
+        assertEquals(listOf("n1", "n2"), fixture.controller.items.map { it.id })
+        // Network failure after revalidation retains this session's values.
+        gated = false; failing = true
+        fixture.controller.refreshUnread(); runCurrent()
+        assertEquals(2, fixture.controller.unreadCount)
+        assertEquals(listOf("n1", "n2"), fixture.controller.items.map { it.id })
+        fixture.controller.loadFirst(); runCurrent()
+        assertEquals(2, fixture.controller.unreadCount)
+        assertEquals(listOf("n1", "n2"), fixture.controller.items.map { it.id })
+        assertTrue(fixture.controller.loaded)
+        assertNotNull(fixture.controller.error)
+        // The rebound epoch is live, not wedged on the old binding.
+        failing = false; unread = 4
+        fixture.controller.refreshUnread(); runCurrent()
+        assertEquals(4, fixture.controller.unreadCount)
+    }
+
+    @Test fun markReadFailureUnderPendingMarkAllEndsConsistent() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val fixture = Fixture(this) { path, _ ->
+            when {
+                path.startsWith(NotificationJson.UNREAD_COUNT) ->
+                    WireResponse(200, """{"unreadCount":0}""")
+                path.startsWith(NotificationJson.READ_ALL + "?") ->
+                    WireResponse(200, """{"ok":true,"unreadCount":0}""")
+                path.contains("/n1/read?") -> {
+                    withContext(NonCancellable) { gate.await() }
+                    WireResponse(503, "")
+                }
+                else -> WireResponse(200,
+                    """{"notifications":[${row("n1")},${row("n2")}],"nextCursor":null,"unreadCount":2}""")
+            }
+        }
+        fixture.controller.loadFirst(); runCurrent()
+        fixture.controller.markRead(fixture.controller.items.first { it.id == "n1" })
+        fixture.controller.markAllRead(); runCurrent()
+        assertEquals(0, fixture.controller.unreadCount)
+        gate.complete(Unit); runCurrent()
+        // The single write failed but mark-all read everything server-side:
+        // no row may stay unread under a zero count.
+        assertEquals(0, fixture.controller.unreadCount)
+        assertTrue(fixture.controller.items.all { it.read })
+        assertNull(fixture.controller.error)
+    }
+
+    @Test fun markReadSuccessUnderFailingMarkAllKeepsRowRead() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val fixture = Fixture(this) { path, _ ->
+            when {
+                path.startsWith(NotificationJson.UNREAD_COUNT) ->
+                    WireResponse(200, """{"unreadCount":1}""")
+                path.startsWith(NotificationJson.READ_ALL + "?") -> WireResponse(503, "")
+                path.contains("/n1/read?") -> {
+                    withContext(NonCancellable) { gate.await() }
+                    WireResponse(200, """{"ok":true,"unreadCount":1}""")
+                }
+                else -> WireResponse(200,
+                    """{"notifications":[${row("n1")},${row("n2")}],"nextCursor":null,"unreadCount":2}""")
+            }
+        }
+        fixture.controller.loadFirst(); runCurrent()
+        fixture.controller.markRead(fixture.controller.items.first { it.id == "n1" })
+        fixture.controller.markAllRead(); runCurrent()
+        gate.complete(Unit); runCurrent()
+        // Mark-all captured n1 but failed; n1 was confirmed read by its own
+        // write and must not roll back with the rest.
+        assertTrue(fixture.controller.items.first { it.id == "n1" }.read)
+        assertFalse(fixture.controller.items.first { it.id == "n2" }.read)
+        assertEquals(1, fixture.controller.unreadCount)
+        assertNotNull(fixture.controller.error)
     }
 }

@@ -320,6 +320,9 @@ internal class AccountController(private val repository: PortalRepository, priva
                 if (operation != checkOperation) return@run
                 restorationPending = false
                 if (saved != null) { acceptAuthenticated(saved); loadResource() }
+                // Session gone (e.g. foreground revalidation found nothing
+                // saved): no notification count/list may outlive it.
+                else notifications.clear()
             } finally {
                 if (operation == checkOperation) {
                     if (!authenticated) { commerceSessionIdentity = null; clearAccountUsage() }

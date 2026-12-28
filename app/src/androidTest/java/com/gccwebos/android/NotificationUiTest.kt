@@ -98,7 +98,7 @@ class NotificationUiTest {
         assertEquals("ord_1", openedOrder)
     }
 
-    @Test fun emptyAndFailureStatesRender() {
+    @Test fun emptyStateRenders() {
         compose.setContent {
             val scope = rememberCoroutineScope()
             val account = remember { offlineUiAccount(scope) }
@@ -110,7 +110,22 @@ class NotificationUiTest {
             GccTheme { Column { NotificationPanel(account, stateOverride = controller) } }
         }
         compose.onNodeWithTag("notifications-empty").assertIsDisplayed()
-        compose.onNodeWithTag("notifications-empty").assertIsDisplayed()
+        compose.onNodeWithTag("notifications-retry").assertDoesNotExist()
+    }
+
+    @Test fun failureStateRendersWithRetry() {
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            val account = remember { offlineUiAccount(scope) }
+            val controller = remember {
+                NotificationController(account, scope, NotificationRepository { _, _ ->
+                    WireResponse(503, "")
+                })
+            }
+            GccTheme { Column { NotificationPanel(account, stateOverride = controller) } }
+        }
+        compose.onNodeWithTag("notifications-retry").assertIsDisplayed()
+        compose.onNodeWithTag("notifications-empty").assertDoesNotExist()
     }
 
     @Test fun ledgerInitialOrderConsumedOnceAndCleared() {

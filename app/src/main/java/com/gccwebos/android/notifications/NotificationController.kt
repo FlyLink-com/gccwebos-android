@@ -26,7 +26,11 @@ internal enum class NotificationError { SessionExpired, Unavailable, Generic }
  * changed underneath it; switching or signing out clears everything —
  * including the session-bound repository, which is rebuilt against the new
  * session on next use — so one account's unread count can never surface
- * under another and a re-login is never stuck on a dead binding.
+ * under another and a re-login is never stuck on a dead binding. A same-account
+ * foreground revalidation also bumps the generation but is not an identity
+ * change (those clear first, in AccountController): it only rebinds the epoch
+ * and drops in-flight results, keeping this session's count and list so a
+ * failed refresh never blanks the badge.
  *
  * Optimistic read writes are serialised and sequence-numbered: only the
  * latest write's server count reconciles the badge, a failed write rolls
@@ -68,6 +72,8 @@ internal class NotificationController(
     private val pendingReadIds = mutableSetOf<String>()
     /** Ids captured by in-flight mark-all writes; only these merge as read. */
     private val pendingReadAllIds = mutableSetOf<String>()
+    /** Ids the server has confirmed read this session; rollbacks never un-read them. */
+    private val confirmedReadIds = mutableSetOf<String>()
     private var countRefreshNeeded = false
 
     /** Immediate clear on account switch / sign-out / expiry (no cross-account residue). */
@@ -76,7 +82,8 @@ internal class NotificationController(
         unreadJob?.cancel(); listJob?.cancel()
         writeJobs.forEach { it.cancel() }; writeJobs.clear()
         unreadJob = null; listJob = null
-        pendingWrites = 0; pendingReadIds.clear(); pendingReadAllIds.clear(); countRefreshNeeded = false
+        pendingWrites = 0; pendingReadIds.clear(); pendingReadAllIds.clear(); confirmedReadIds.clear()
+        countRefreshNeeded = false
         repo = injectedRepository
         unreadCount = 0; items = emptyList(); nextCursor = null
         loaded = false; listBusy = false; error = null
@@ -84,12 +91,25 @@ internal class NotificationController(
     }
 
     /**
-     * Rebind after a generation change that did not go through [clear]
-     * (foreground revalidation of the same account also bumps the generation).
-     * Stale in-flight results still fail their captured-epoch check.
+     * Rebind after a generation change. Identity changes (account switch,
+     * sign-out, expiry, session gone) already went through [clear] before the
+     * generation moved, so what reaches here with state intact is a
+     * same-account foreground revalidation: keep the count, list and loaded
+     * flag (a failed refresh must retain this session's last values), drop
+     * only the old epoch's in-flight work and its pending-write bookkeeping,
+     * and rebuild the session-bound repository against the new epoch — its
+     * closure captures the old one and would reject every later request.
      */
     private fun syncEpoch() {
-        if (boundEpoch != account.authSessionGeneration) clear()
+        if (boundEpoch == account.authSessionGeneration) return
+        unreadRequest++; listRequest++; mutationSequence++
+        unreadJob?.cancel(); listJob?.cancel()
+        writeJobs.forEach { it.cancel() }; writeJobs.clear()
+        unreadJob = null; listJob = null
+        pendingWrites = 0; pendingReadIds.clear(); pendingReadAllIds.clear(); countRefreshNeeded = false
+        repo = injectedRepository
+        listBusy = false
+        boundEpoch = account.authSessionGeneration
     }
 
     private fun ready(): Boolean {
@@ -165,9 +185,12 @@ internal class NotificationController(
         load(cursor = cursor, append = true)
     }
 
-    /** Server rows merged with still-pending optimistic reads. */
+    /** Server rows merged with pending optimistic and already-confirmed reads. */
     private fun mergePending(rows: List<AppNotification>): List<AppNotification> =
-        rows.map { if (it.id in pendingReadIds || it.id in pendingReadAllIds) it.copy(read = true) else it }
+        rows.map {
+            if (it.id in pendingReadIds || it.id in pendingReadAllIds || it.id in confirmedReadIds)
+                it.copy(read = true) else it
+        }
 
     private fun load(cursor: String?, append: Boolean) {
         if (!ready() || listBusy) return
@@ -214,16 +237,29 @@ internal class NotificationController(
                 val count = writeMutex.withLock { repository(epoch).markRead(item.id) }
                 ensureCurrent(epoch)
                 pendingReadIds -= item.id
+                confirmedReadIds += item.id
                 items = items.map { if (it.id == item.id) it.copy(read = true) else it }
                 if (sequence == mutationSequence) unreadCount = count
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
                 if (epoch == account.authSessionGeneration) {
-                    // Roll back only this item and its count delta.
+                    // Roll back only this item and its count delta — unless a
+                    // mark-all captured the row meanwhile: then the mark-all
+                    // decides the row (its success must not leave a stale
+                    // unread row under a zero count), and only the count
+                    // delta rolls back so a mark-all failure still adds up.
+                    // A row already confirmed read server-side rolls back
+                    // neither.
                     pendingReadIds -= item.id
-                    items = items.map { if (it.id == item.id) it.copy(read = false) else it }
-                    unreadCount += 1
+                    when {
+                        item.id in confirmedReadIds -> Unit
+                        item.id in pendingReadAllIds -> unreadCount += 1
+                        else -> {
+                            items = items.map { if (it.id == item.id) it.copy(read = false) else it }
+                            unreadCount += 1
+                        }
+                    }
                     if (sequence == mutationSequence) error = failureKind(failure)
                     expireSessionIfNeeded(failure)
                 }
@@ -238,7 +274,10 @@ internal class NotificationController(
         val epoch = boundEpoch
         val sequence = ++mutationSequence
         val beforeCount = unreadCount
-        val unreadIds = items.filter { !it.read }.map { it.id }.toSet()
+        // Capture rows an in-flight single mark-read already flipped read:
+        // the server marks them read too, so this write owns their final
+        // state even if that single write goes on to fail.
+        val unreadIds = items.filter { !it.read || it.id in pendingReadIds }.map { it.id }.toSet()
         pendingWrites++
         pendingReadAllIds += unreadIds
         items = items.map { if (it.id in unreadIds) it.copy(read = true) else it }
@@ -248,15 +287,19 @@ internal class NotificationController(
                 val count = writeMutex.withLock { repository(epoch).markAllRead() }
                 ensureCurrent(epoch)
                 pendingReadAllIds -= unreadIds
+                confirmedReadIds += unreadIds
                 items = items.map { if (it.id in unreadIds) it.copy(read = true) else it }
                 if (sequence == mutationSequence) unreadCount = count
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
                 if (epoch == account.authSessionGeneration) {
-                    // Roll back only the rows and count this write took.
+                    // Roll back only the rows and count this write took; a
+                    // captured row a single mark-read confirmed meanwhile
+                    // stays read.
                     pendingReadAllIds -= unreadIds
-                    items = items.map { if (it.id in unreadIds) it.copy(read = false) else it }
+                    val rollbackIds = unreadIds - confirmedReadIds - pendingReadIds
+                    items = items.map { if (it.id in rollbackIds) it.copy(read = false) else it }
                     unreadCount += beforeCount
                     if (sequence == mutationSequence) error = failureKind(failure)
                     expireSessionIfNeeded(failure)

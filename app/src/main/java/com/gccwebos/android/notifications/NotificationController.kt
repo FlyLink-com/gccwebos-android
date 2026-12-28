@@ -7,6 +7,7 @@ import com.gccwebos.android.portal.AccountController
 import com.gccwebos.android.portal.PortalFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -80,7 +81,9 @@ internal class NotificationController(
     fun clear() {
         unreadRequest++; listRequest++; mutationSequence++
         unreadJob?.cancel(); listJob?.cancel()
-        writeJobs.forEach { it.cancel() }; writeJobs.clear()
+        // Copy first: a synchronous dispatcher can complete a cancelled write
+        // inline, and its completion handler removes it from writeJobs.
+        writeJobs.toList().forEach { it.cancel() }; writeJobs.clear()
         unreadJob = null; listJob = null
         pendingWrites = 0; pendingReadIds.clear(); pendingReadAllIds.clear(); confirmedReadIds.clear()
         countRefreshNeeded = false
@@ -104,7 +107,7 @@ internal class NotificationController(
         if (boundEpoch == account.authSessionGeneration) return
         unreadRequest++; listRequest++; mutationSequence++
         unreadJob?.cancel(); listJob?.cancel()
-        writeJobs.forEach { it.cancel() }; writeJobs.clear()
+        writeJobs.toList().forEach { it.cancel() }; writeJobs.clear()
         unreadJob = null; listJob = null
         pendingWrites = 0; pendingReadIds.clear(); pendingReadAllIds.clear(); countRefreshNeeded = false
         repo = injectedRepository
@@ -311,11 +314,18 @@ internal class NotificationController(
     }
 
     private fun launchWrite(block: suspend () -> Unit) {
-        lateinit var job: Job
-        job = scope.launch {
-            try { block() } finally { writeJobs -= job }
-        }
+        // Register before starting: on a synchronous dispatcher (e.g.
+        // Main.immediate with an already-answered request) the block can run
+        // to completion inside launch(), so a self-referencing lateinit job
+        // would still be unassigned when its finally tried to unregister it
+        // and throw UninitializedPropertyAccessException. LAZY + register +
+        // start keeps the job in writeJobs for its whole run, so clear() /
+        // syncEpoch() can still cancel it; invokeOnCompletion also
+        // unregisters a job that never runs because the scope was cancelled.
+        val job = scope.launch(start = CoroutineStart.LAZY) { block() }
         writeJobs += job
+        job.invokeOnCompletion { writeJobs -= job }
+        job.start()
     }
 
     private fun failureKind(failure: Exception): NotificationError = when {

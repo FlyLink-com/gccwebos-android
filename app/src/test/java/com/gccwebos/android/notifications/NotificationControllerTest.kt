@@ -13,8 +13,11 @@ import com.gccwebos.android.portal.SubscriptionSource
 import com.gccwebos.android.portal.WireResponse
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -57,6 +60,12 @@ class NotificationControllerTest {
         }
         val controller = NotificationController(account, scope, repository)
     }
+
+    /** writeJobs is private; read it reflectively to assert writes unregister. */
+    @Suppress("UNCHECKED_CAST")
+    private fun writeJobs(controller: NotificationController): Set<*> =
+        NotificationController::class.java.getDeclaredField("writeJobs")
+            .apply { isAccessible = true }.get(controller) as Set<*>
 
     @Test fun unreadListPaginationAndMarkReadReconcile() = runTest {
         var unread = 3
@@ -414,5 +423,45 @@ class NotificationControllerTest {
         assertFalse(fixture.controller.items.first { it.id == "n2" }.read)
         assertEquals(1, fixture.controller.unreadCount)
         assertNotNull(fixture.controller.error)
+    }
+
+    @Test fun synchronousDispatcherWritesCompleteInlineAndUnregister() {
+        // Regression: launchWrite referenced a lateinit job from its own
+        // finally, so a write that completed synchronously inside launch()
+        // (Main.immediate + already-answered request, as in
+        // NotificationUiTest) threw UninitializedPropertyAccessException
+        // before the assignment landed. Unconfined reproduces that inline
+        // completion; runTest's queued dispatcher cannot.
+        val scope = CoroutineScope(Dispatchers.Unconfined + Job())
+        try {
+            var unread = 2
+            val fixture = Fixture(scope) { path, _ ->
+                when {
+                    path.startsWith(NotificationJson.READ_ALL + "?") -> {
+                        unread = 0; WireResponse(200, """{"ok":true,"unreadCount":0}""")
+                    }
+                    path.contains("/read?") -> {
+                        unread--; WireResponse(200, """{"ok":true,"unreadCount":$unread}""")
+                    }
+                    else -> WireResponse(200,
+                        """{"notifications":[${row("n1")},${row("n2")}],"nextCursor":null,"unreadCount":$unread}""")
+                }
+            }
+            fixture.controller.loadFirst()
+            assertEquals(2, fixture.controller.unreadCount)
+            // No scheduler to advance: each write must already be settled —
+            // and unregistered — by the time the call returns.
+            fixture.controller.markRead(fixture.controller.items.first { it.id == "n1" })
+            assertTrue(fixture.controller.items.first { it.id == "n1" }.read)
+            assertEquals(1, fixture.controller.unreadCount)
+            assertTrue(writeJobs(fixture.controller).isEmpty())
+            fixture.controller.markAllRead()
+            assertTrue(fixture.controller.items.all { it.read })
+            assertEquals(0, fixture.controller.unreadCount)
+            assertTrue(writeJobs(fixture.controller).isEmpty())
+            assertNull(fixture.controller.error)
+        } finally {
+            scope.cancel()
+        }
     }
 }

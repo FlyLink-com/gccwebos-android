@@ -15,4 +15,16 @@
     <string name="unknown_usage">剩余流量：未采集
 有效期：待后台确认</string>
     <string name="build_stage">原生功能测试版 · 0.4.0</string>
+    <string name="notifications_title">消息通知</string>
+    <string name="notifications_row_subtitle">到账、套餐到期、工单与版本更新</string>
+    <string name="notifications_row_subtitle_signed_out">登录后查看你的消息</string>
+    <string name="notifications_read_all">全部已读</string>
+    <string name="notifications_retry">重试</string>
+    <string name="notifications_load_more">加载更早消息</string>
+    <string name="notifications_empty">暂无消息</string>
+    <string name="notifications_empty_hint">到账、套餐到期、工单回复和版本更新会显示在这里。</string>
+    <string name="notifications_login_hint">登录后查看消息通知</string>
+    <string name="notifications_download_update">下载更新</string>
+    <string name="notifications_unread_item">未读</string>
+    <string name="notifications_tab_unread">%1$s，%2$d 条未读消息</string>
 </resources>

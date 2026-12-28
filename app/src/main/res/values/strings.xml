@@ -15,4 +15,16 @@
     <string name="unknown_usage">剩余流量：未采集
 有效期：待后台确认</string>
     <string name="build_stage">原生功能测试版 · 0.4.0</string>
+    <string name="notifications_title">Notifications</string>
+    <string name="notifications_row_subtitle">Orders, plan expiry, tickets and updates</string>
+    <string name="notifications_row_subtitle_signed_out">Sign in to view your messages</string>
+    <string name="notifications_read_all">Mark all read</string>
+    <string name="notifications_retry">Retry</string>
+    <string name="notifications_load_more">Load earlier messages</string>
+    <string name="notifications_empty">No messages yet</string>
+    <string name="notifications_empty_hint">Order credits, plan expiry, ticket replies and version updates will appear here.</string>
+    <string name="notifications_login_hint">Sign in to view notifications</string>
+    <string name="notifications_download_update">Download update</string>
+    <string name="notifications_unread_item">Unread</string>
+    <string name="notifications_tab_unread">%1$s, %2$d unread messages</string>
 </resources>

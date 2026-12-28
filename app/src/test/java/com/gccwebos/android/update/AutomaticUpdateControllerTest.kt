@@ -12,7 +12,9 @@ import org.junit.Test
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class AutomaticUpdateControllerTest {
     private val official = OfficialReleases.RELEASE_APPLICATION_ID
-    private fun manifest(code: Long = 8) = """{"schemaVersion":1,"platform":"android","channel":"stable","status":"available","versionCode":$code,"versionName":"0.5.0","minSupportedVersionCode":1,"publishedAt":"2026-10-05T00:00:00Z","downloadUrl":"/android/releases/synthetic.apk","sha256":"${"a".repeat(64)}","notes":{"zh":"合成更新","en":"Synthetic update"}}"""
+    // Default fixture is below-minimum for the installed code 7, the only
+    // case that still auto-prompts; ordinary releases pass minimum = 1.
+    private fun manifest(code: Long = 8, minimum: Long = minOf(8, code)) = """{"schemaVersion":1,"platform":"android","channel":"stable","status":"available","versionCode":$code,"versionName":"0.5.0","minSupportedVersionCode":$minimum,"publishedAt":"2026-10-05T00:00:00Z","downloadUrl":"/android/releases/synthetic.apk","sha256":"${"a".repeat(64)}","notes":{"zh":"合成更新","en":"Synthetic update"}}"""
     private class Store : AutomaticUpdateStore {
         var attempted = 0L
         var prompted = 0L
@@ -40,6 +42,20 @@ class AutomaticUpdateControllerTest {
         first.close()
         val second = controller(); second.onForeground(); runCurrent()
         assertEquals(1, calls); assertNull(second.prompt.value)
+    }
+
+    @Test fun ordinaryNewVersionNeverAutoPromptsButManualCheckStillShowsIt() = runTest {
+        var calls = 0
+        val repository = UpdateRepository { calls++; manifest(minimum = 1) }
+        val state = AutomaticUpdateController(backgroundScope, repository, Store(), 7, official, false,
+            clock = { 100_000L }, ioDispatcher = StandardTestDispatcher(testScheduler))
+        state.onForeground(); runCurrent()
+        assertEquals(1, calls); assertNull(state.prompt.value)
+        // The manual path has no below-minimum gate.
+        val explicit = UpdateController(backgroundScope, repository, 7, official)
+        explicit.check(); runCurrent()
+        val result = (explicit.state.value as UpdateState.Finished).result
+        assertTrue(result is UpdateResult.NewVersion && !result.belowMinimum)
     }
 
     @Test fun failuresAreSilentAndRateLimitedAcrossRestart() = runTest {

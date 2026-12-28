@@ -79,7 +79,8 @@ internal fun MineGlowIcon(icon: Int, enabled: Boolean, size: Dp = 20.dp) {
 }
 
 @Composable
-internal fun MineMenuRow(title: String, tag: String, enabled: Boolean = true, subtitle: String? = null, onClick: () -> Unit) {
+internal fun MineMenuRow(title: String, tag: String, enabled: Boolean = true, subtitle: String? = null,
+                         badgeCount: Int = 0, onClick: () -> Unit) {
     val press = rememberPressFeedback(enabled)
     TextButton(onClick = onClick, enabled = enabled, contentPadding = PaddingValues(horizontal = GccSpacing.ExtraSmall, vertical = GccSpacing.ExtraSmall),
         interactionSource = press.interactionSource,
@@ -92,6 +93,7 @@ internal fun MineMenuRow(title: String, tag: String, enabled: Boolean = true, su
             "mine-channel" -> R.drawable.brand_link
             "mine-more" -> R.drawable.brand_refresh
             "mine-routing" -> R.drawable.brand_globe
+            "mine-notifications" -> R.drawable.brand_bell
             else -> R.drawable.brand_arrow
         }
         MineGlowIcon(icon, enabled)
@@ -101,6 +103,8 @@ internal fun MineMenuRow(title: String, tag: String, enabled: Boolean = true, su
             subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Brand.Muted) }
         }
         Spacer(Modifier.width(GccSpacing.Small))
+        com.gccwebos.android.notifications.UnreadBadge(badgeCount, "$tag-badge")
+        if (badgeCount > 0) Spacer(Modifier.width(GccSpacing.Small))
         Text("›", style = MaterialTheme.typography.titleLarge, color = MineStyle.Chevron.copy(alpha = if (enabled) 1f else .5f))
     }
 }

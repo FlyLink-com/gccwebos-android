@@ -4,7 +4,10 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
@@ -13,7 +16,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import com.gccwebos.android.commerce.CommerceController
+import com.gccwebos.android.commerce.CommerceRecovery
+import com.gccwebos.android.commerce.LedgerPanel
 import com.gccwebos.android.commerce.MineMenuRow
+import com.gccwebos.android.commerce.PendingCommerce
+import com.gccwebos.android.commerce.WalletLedgerEntry
+import com.gccwebos.android.commerce.WalletLedgerPage
 import com.gccwebos.android.design.GccTheme
 import com.gccwebos.android.notifications.NotificationController
 import com.gccwebos.android.notifications.NotificationPanel
@@ -21,6 +30,8 @@ import com.gccwebos.android.notifications.NotificationRepository
 import com.gccwebos.android.notifications.UnreadBadge
 import com.gccwebos.android.portal.WireResponse
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import java.time.Instant
 import org.junit.Rule
 import org.junit.Test
 
@@ -99,5 +110,37 @@ class NotificationUiTest {
         }
         compose.onNodeWithTag("notifications-empty").assertIsDisplayed()
         compose.onNodeWithTag("notifications-empty").assertIsDisplayed()
+    }
+
+    @Test fun ledgerInitialOrderConsumedOnceAndCleared() {
+        var consumed = 0
+        var ref by mutableStateOf<String?>("ord_1")
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            val account = remember { offlineUiAccount(scope) }
+            val state = remember {
+                val recovery = object : CommerceRecovery {
+                    override fun read(binding: String, kind: String): PendingCommerce? = null
+                    override fun save(binding: String, value: PendingCommerce) = Unit
+                    override fun clear(binding: String, kind: String) = Unit
+                }
+                CommerceController(account, scope, recovery).apply {
+                    ledgerPage = WalletLedgerPage(listOf(WalletLedgerEntry(
+                        "entry_1", "credit", "paid_coins", 20, 20, 0, 0, 20,
+                        "ord_1", Instant.parse("2026-12-28T00:00:00Z"))), null)
+                }
+            }
+            GccTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    LedgerPanel(account, state, initialOrderRef = ref,
+                        onInitialOrderConsumed = { consumed++; ref = null })
+                }
+            }
+        }
+        compose.onNodeWithTag("ledger-detail").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1, consumed); assertNull(ref) }
+        compose.onNodeWithTag("ledger-detail-close").performClick()
+        compose.onNodeWithTag("ledger-detail").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(1, consumed) }
     }
 }

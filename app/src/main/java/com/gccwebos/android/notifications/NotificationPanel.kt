@@ -137,7 +137,7 @@ internal fun NotificationPanel(
     val installer = rememberInAppUpdateController()
     val updateState by updateController.state.collectAsState()
     var updateNotice by remember { mutableStateOf<Int?>(null) }
-    val english = LocalConfiguration.current.locales[0].language == "en" 
+    val english = LocalConfiguration.current.locales[0].language == "en"
     var browserError by remember { mutableStateOf(false) }
     fun openBrowser(url: String) {
         browserError = try {

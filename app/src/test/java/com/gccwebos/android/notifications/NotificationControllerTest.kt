@@ -154,11 +154,16 @@ class NotificationControllerTest {
 
     @Test fun staleRefreshCountNeverOverwritesSettledWrite() = runTest {
         val gate = CompletableDeferred<Unit>()
+        var unreadCalls = 0
         val fixture = Fixture(this) { path, _ ->
             when {
                 path.startsWith(NotificationJson.UNREAD_COUNT) -> {
-                    withContext(NonCancellable) { gate.await() }
-                    WireResponse(200, """{"unreadCount":5}""")
+                    // First fetch raced the write and returns a stale count; the
+                    // reconciliation fetch after the drop sees the settled count.
+                    if (++unreadCalls == 1) {
+                        withContext(NonCancellable) { gate.await() }
+                        WireResponse(200, """{"unreadCount":5}""")
+                    } else WireResponse(200, """{"unreadCount":1}""")
                 }
                 path.contains("/read?") -> WireResponse(200, """{"ok":true,"unreadCount":1}""")
                 else -> WireResponse(200,
@@ -235,5 +240,81 @@ class NotificationControllerTest {
         runCurrent()
         assertTrue(fixture.calls.isEmpty())
         assertEquals(0, fixture.controller.unreadCount)
+    }
+
+    @Test fun loadMoreDuringPendingMarkAllKeepsNewRowUnread() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val fixture = Fixture(this) { path, _ ->
+            when {
+                path.startsWith(NotificationJson.UNREAD_COUNT) ->
+                    WireResponse(200, """{"unreadCount":1}""")
+                path.startsWith(NotificationJson.READ_ALL + "?") -> {
+                    withContext(NonCancellable) { gate.await() }
+                    WireResponse(200, """{"ok":true,"unreadCount":1}""")
+                }
+                path.contains("cursor=") -> WireResponse(200,
+                    """{"notifications":[${row("n3")}],"nextCursor":null,"unreadCount":3}""")
+                else -> WireResponse(200,
+                    """{"notifications":[${row("n1")},${row("n2")}],"nextCursor":"c2","unreadCount":2}""")
+            }
+        }
+        fixture.controller.loadFirst(); runCurrent()
+        val stale = fixture.controller.items.first()
+        fixture.controller.markAllRead(); runCurrent()
+        fixture.controller.markRead(stale); runCurrent()
+        assertEquals(0, fixture.calls.count { it.first.contains("/read?") })
+        fixture.controller.loadMore(); runCurrent()
+        // Only the ids captured by mark-all merge as read; the appended row stays unread.
+        assertEquals(listOf(true, true, false), fixture.controller.items.map { it.read })
+        gate.complete(Unit); runCurrent()
+        assertEquals(listOf(true, true, false), fixture.controller.items.map { it.read })
+        assertEquals(1, fixture.controller.unreadCount)
+    }
+
+    @Test fun markAllFailureAfterLoadMoreRollsBackOnlyCapturedAndReconcilesCount() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val fixture = Fixture(this) { path, _ ->
+            when {
+                path.startsWith(NotificationJson.UNREAD_COUNT) ->
+                    WireResponse(200, """{"unreadCount":3}""")
+                path.startsWith(NotificationJson.READ_ALL + "?") -> {
+                    withContext(NonCancellable) { gate.await() }
+                    WireResponse(503, "")
+                }
+                path.contains("cursor=") -> WireResponse(200,
+                    """{"notifications":[${row("n3")}],"nextCursor":null,"unreadCount":3}""")
+                else -> WireResponse(200,
+                    """{"notifications":[${row("n1")},${row("n2")}],"nextCursor":"c2","unreadCount":2}""")
+            }
+        }
+        fixture.controller.loadFirst(); runCurrent()
+        fixture.controller.markAllRead(); runCurrent()
+        fixture.controller.loadMore(); runCurrent()
+        assertEquals(listOf(true, true, false), fixture.controller.items.map { it.read })
+        gate.complete(Unit); runCurrent()
+        assertEquals(listOf(false, false, false), fixture.controller.items.map { it.read })
+        // Dropped load count is reconciled by a fresh unread fetch after the write settles.
+        assertEquals(3, fixture.controller.unreadCount)
+    }
+
+    @Test fun markReadDoubleDispatchIsGuarded() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val fixture = Fixture(this) { path, _ ->
+            if (path.contains("/read?")) {
+                withContext(NonCancellable) { gate.await() }
+                WireResponse(200, """{"ok":true,"unreadCount":0}""")
+            } else WireResponse(200,
+                """{"notifications":[${row("n1")}],"nextCursor":null,"unreadCount":1}""")
+        }
+        fixture.controller.loadFirst(); runCurrent()
+        val stale = fixture.controller.items.single()
+        fixture.controller.markRead(stale)
+        fixture.controller.markRead(stale)
+        runCurrent()
+        assertEquals(1, fixture.calls.count { it.first.contains("/read?") })
+        assertEquals(0, fixture.controller.unreadCount)
+        gate.complete(Unit); runCurrent()
+        assertEquals(0, fixture.controller.unreadCount)
+        assertTrue(fixture.controller.items.single().read)
     }
 }

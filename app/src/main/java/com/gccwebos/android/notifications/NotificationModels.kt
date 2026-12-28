@@ -87,7 +87,7 @@ internal object NotificationJson {
         return "$LIST/$id/read?${clientQuery()}"
     }
 
-    fun readAllPath(): String = "$READ_ALL?${clientQuery()}" 
+    fun readAllPath(): String = "$READ_ALL?${clientQuery()}"
 
     /** Exact internal request shapes; anything else fails closed in the repository gate. */
     fun validRequest(path: String, body: String?): Boolean {

@@ -23,7 +23,8 @@ import com.gccwebos.android.portal.AccountController
 /** One opaque container; selecting a row reads no additional endpoint or transaction. */
 @Composable
 internal fun LedgerPanel(account: AccountController, state: CommerceController, paymentOpener: (String) -> Unit = {},
-                         now: java.time.Instant = java.time.Instant.now(), initialOrderRef: String? = null) {
+                         now: java.time.Instant = java.time.Instant.now(), initialOrderRef: String? = null,
+                         onInitialOrderConsumed: () -> Unit = {}) {
     // An unpaid recharge order lives here and only here: 待付款 with 立即支付 straight to its payment entry, or 已失效 without a button.
     val opener by rememberUpdatedState(paymentOpener)
     val payFlow = remember(account.authSessionGeneration, state) { RechargeFlowController(account, state) { opener(it) } }
@@ -40,7 +41,7 @@ internal fun LedgerPanel(account: AccountController, state: CommerceController, 
     LaunchedEffect(groups, initialOrderRef, initialOpened) {
         if (!initialOpened && initialOrderRef != null && groups != null) {
             groups.firstOrNull { group -> group.entries.any { it.relatedOrderRef == initialOrderRef } }
-                ?.let { selectedGroup = it; initialOpened = true }
+                ?.let { selectedGroup = it; initialOpened = true; onInitialOrderConsumed() }
         }
     }
     if (initialOrderRef != null && !initialOpened && rows != null && !state.busy) {

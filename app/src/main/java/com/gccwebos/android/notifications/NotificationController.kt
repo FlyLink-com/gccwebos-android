@@ -66,7 +66,9 @@ internal class NotificationController(
     private var mutationSequence = 0L
     private var pendingWrites = 0
     private val pendingReadIds = mutableSetOf<String>()
-    private var pendingReadAll = false
+    /** Ids captured by in-flight mark-all writes; only these merge as read. */
+    private val pendingReadAllIds = mutableSetOf<String>()
+    private var countRefreshNeeded = false
 
     /** Immediate clear on account switch / sign-out / expiry (no cross-account residue). */
     fun clear() {
@@ -74,7 +76,7 @@ internal class NotificationController(
         unreadJob?.cancel(); listJob?.cancel()
         writeJobs.forEach { it.cancel() }; writeJobs.clear()
         unreadJob = null; listJob = null
-        pendingWrites = 0; pendingReadIds.clear(); pendingReadAll = false
+        pendingWrites = 0; pendingReadIds.clear(); pendingReadAllIds.clear(); countRefreshNeeded = false
         repo = injectedRepository
         unreadCount = 0; items = emptyList(); nextCursor = null
         loaded = false; listBusy = false; error = null
@@ -122,6 +124,19 @@ internal class NotificationController(
     private fun countPublishable(mutationAtDispatch: Long): Boolean =
         mutationAtDispatch == mutationSequence && pendingWrites == 0
 
+    /** A dropped stale count is reconciled by a fresh unread fetch once writes settle. */
+    private fun noteDroppedCount() {
+        if (pendingWrites > 0) countRefreshNeeded = true
+        else scope.launch { refreshUnread() }
+    }
+
+    private fun writeSettled(epoch: Long) {
+        if (epoch == account.authSessionGeneration && pendingWrites > 0) {
+            pendingWrites--
+            if (pendingWrites == 0 && countRefreshNeeded) { countRefreshNeeded = false; refreshUnread() }
+        }
+    }
+
     /** Unread count only; failures stay silent so the badge never blocks the shell. */
     fun refreshUnread() {
         if (!ready() || unreadJob?.isActive == true) return
@@ -132,8 +147,9 @@ internal class NotificationController(
             try {
                 val count = repository(epoch).unreadCount()
                 ensureCurrent(epoch)
-                if (unreadRequest == request && countPublishable(mutationAtDispatch))
-                    unreadCount = count
+                if (unreadRequest == request) {
+                    if (countPublishable(mutationAtDispatch)) unreadCount = count else noteDroppedCount()
+                }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
@@ -151,8 +167,7 @@ internal class NotificationController(
 
     /** Server rows merged with still-pending optimistic reads. */
     private fun mergePending(rows: List<AppNotification>): List<AppNotification> =
-        if (pendingReadAll) rows.map { it.copy(read = true) }
-        else rows.map { if (it.id in pendingReadIds) it.copy(read = true) else it }
+        rows.map { if (it.id in pendingReadIds || it.id in pendingReadAllIds) it.copy(read = true) else it }
 
     private fun load(cursor: String?, append: Boolean) {
         if (!ready() || listBusy) return
@@ -171,7 +186,7 @@ internal class NotificationController(
                     NotificationJson.pinnedFirst(items + merged.filter { it.id !in known })
                 } else merged
                 nextCursor = page.nextCursor
-                if (countPublishable(mutationAtDispatch)) unreadCount = page.unreadCount
+                if (countPublishable(mutationAtDispatch)) unreadCount = page.unreadCount else noteDroppedCount()
                 loaded = true
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -187,7 +202,7 @@ internal class NotificationController(
     }
 
     fun markRead(item: AppNotification) {
-        if (!ready() || item.read) return
+        if (!ready() || item.read || item.id in pendingReadIds || item.id in pendingReadAllIds) return
         val epoch = boundEpoch
         val sequence = ++mutationSequence
         pendingWrites++
@@ -213,7 +228,7 @@ internal class NotificationController(
                     expireSessionIfNeeded(failure)
                 }
             } finally {
-                if (epoch == account.authSessionGeneration && pendingWrites > 0) pendingWrites--
+                writeSettled(epoch)
             }
         }
     }
@@ -225,14 +240,14 @@ internal class NotificationController(
         val beforeCount = unreadCount
         val unreadIds = items.filter { !it.read }.map { it.id }.toSet()
         pendingWrites++
-        pendingReadAll = true
-        items = items.map { it.copy(read = true) }
+        pendingReadAllIds += unreadIds
+        items = items.map { if (it.id in unreadIds) it.copy(read = true) else it }
         unreadCount = 0
         launchWrite {
             try {
                 val count = writeMutex.withLock { repository(epoch).markAllRead() }
                 ensureCurrent(epoch)
-                pendingReadAll = false
+                pendingReadAllIds -= unreadIds
                 items = items.map { if (it.id in unreadIds) it.copy(read = true) else it }
                 if (sequence == mutationSequence) unreadCount = count
             } catch (cancel: CancellationException) {
@@ -240,14 +255,14 @@ internal class NotificationController(
             } catch (failure: Exception) {
                 if (epoch == account.authSessionGeneration) {
                     // Roll back only the rows and count this write took.
-                    pendingReadAll = false
+                    pendingReadAllIds -= unreadIds
                     items = items.map { if (it.id in unreadIds) it.copy(read = false) else it }
                     unreadCount += beforeCount
                     if (sequence == mutationSequence) error = failureKind(failure)
                     expireSessionIfNeeded(failure)
                 }
             } finally {
-                if (epoch == account.authSessionGeneration && pendingWrites > 0) pendingWrites--
+                writeSettled(epoch)
             }
         }
     }

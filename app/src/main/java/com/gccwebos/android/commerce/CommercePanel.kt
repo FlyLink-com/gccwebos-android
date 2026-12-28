@@ -414,7 +414,8 @@ internal fun CommercePanel(account: AccountController, mode: CommerceMode, state
     onRecharge: (() -> Unit)? = null, onLedger: (() -> Unit)? = null, paymentOpener: ((String) -> Unit)? = null,
     embeddedWallet: Boolean = false, defaultSelectionRequest: Int = 0, refreshRequest: Int = 0,
     catalogDisplayCache: CatalogDisplayCache? = null, onWalletBack: (() -> Unit)? = null,
-    onRechargeRecords: (() -> Unit)? = null, initialLedgerOrderRef: String? = null) {
+    onRechargeRecords: (() -> Unit)? = null, initialLedgerOrderRef: String? = null,
+    onInitialLedgerOrderConsumed: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state = stateOverride ?: remember(account.authSessionGeneration) { CommerceController(account, scope, FileCommerceRecovery(context.applicationContext), includeHistory = mode == CommerceMode.Orders) }
@@ -673,7 +674,7 @@ internal fun CommercePanel(account: AccountController, mode: CommerceMode, state
     }
     if (mode == CommerceMode.Ledger) {
         LedgerPanel(account, state, paymentOpener = paymentOpener ?: { url -> com.gccwebos.android.payment.PaymentPage.open(context, url) }, now = now,
-            initialOrderRef = initialLedgerOrderRef)
+            initialOrderRef = initialLedgerOrderRef, onInitialOrderConsumed = onInitialLedgerOrderConsumed)
         return // Read-only history must not inherit a retained purchase confirmation.
     }
     state.quote?.takeIf { visitReady }?.let { quote ->
@@ -872,10 +873,10 @@ internal fun MinePanel(account: AccountController, autoLoad: Boolean = true, sta
             else -> CommerceMode.Mine
         }
         CommercePanel(account, mode, state, autoLoad, paymentOpener = paymentOpener, refreshRequest = refreshRequest,
-            onWalletBack = { view = "mine" }, onRechargeRecords = { view = "history" },
-            initialLedgerOrderRef = initialOrderRef,
+            onWalletBack = { view = "mine" }, onRechargeRecords = { initialOrderRef = null; view = "history" },
+            initialLedgerOrderRef = initialOrderRef, onInitialLedgerOrderConsumed = { initialOrderRef = null },
             onRecharge = { view = if (account.authenticated) "recharge" else "security" },
-            onLedger = { if (account.authenticated) view = "history" else view = "security" })
+            onLedger = { initialOrderRef = null; if (account.authenticated) view = "history" else view = "security" })
         if (!account.authenticated && !account.retainingCommerceSession) BrandButton("登录账户管理钱包", { view = "security" }, modifier = Modifier.testTag("mine-login"))
     }
     if (confirmLogout) com.gccwebos.android.portal.LogoutDialog(
@@ -885,7 +886,7 @@ internal fun MinePanel(account: AccountController, autoLoad: Boolean = true, sta
         MineWelcomeCard(account, onRenew = onReturnToPlans?.takeIf { account.authenticated }, copyOverride = copyOverride)
         CommercePanel(account, CommerceMode.Mine, state, autoLoad, paymentOpener = paymentOpener, embeddedWallet = true, refreshRequest = refreshRequest,
             onRecharge = { view = if (account.authenticated) "recharge" else "security" },
-            onLedger = { if (account.authenticated) view = "history" else view = "security" })
+            onLedger = { initialOrderRef = null; if (account.authenticated) view = "history" else view = "security" })
         if (!account.authenticated && !account.retainingCommerceSession) BrandButton("登录账户管理钱包", { view = "security" }, modifier = Modifier.testTag("mine-login"))
         // ① Invite banner. Neutral copy: any reward rate belongs to the server policy on the referral screen.
         MineInviteBanner("mine-referral", !account.busy) {
@@ -901,6 +902,7 @@ internal fun MinePanel(account: AccountController, autoLoad: Boolean = true, sta
             }
             MineRowDivider()
             MineMenuRow("订单明细", "mine-history", !state.busy && idle, subtitle = "充值、购买等余额变动流水") {
+                initialOrderRef = null
                 view = if (account.authenticated) "history" else "security"
             }
             MineRowDivider()

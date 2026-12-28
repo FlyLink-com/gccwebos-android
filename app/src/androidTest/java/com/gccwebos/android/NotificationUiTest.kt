@@ -79,7 +79,7 @@ class NotificationUiTest {
         compose.onNodeWithTag("notifications-title").assertIsDisplayed()
         compose.onNodeWithTag("notification-ver1").assertIsDisplayed()
         compose.onNodeWithTag("notification-download-ver1").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("下载更新").assertIsDisplayed()
+        compose.onNodeWithTag("notification-download-ver1").assertIsDisplayed()
         compose.onNodeWithTag("notification-unread-order1").assertExists()
         compose.onNodeWithTag("notification-order1").performScrollTo().performClick()
         compose.waitForIdle()
@@ -98,6 +98,6 @@ class NotificationUiTest {
             GccTheme { Column { NotificationPanel(account, stateOverride = controller) } }
         }
         compose.onNodeWithTag("notifications-empty").assertIsDisplayed()
-        compose.onNodeWithText("暂无消息").assertIsDisplayed()
+        compose.onNodeWithTag("notifications-empty").assertIsDisplayed()
     }
 }

@@ -64,10 +64,10 @@ class NotificationControllerTest {
             when {
                 path.startsWith(NotificationJson.UNREAD_COUNT) ->
                     WireResponse(200, """{"unreadCount":$unread}""")
-                path == NotificationJson.READ_ALL -> {
+                path.startsWith(NotificationJson.READ_ALL + "?") -> {
                     unread = 0; WireResponse(200, """{"ok":true,"unreadCount":0}""")
                 }
-                path.endsWith("/read") -> {
+                path.contains("/read?") -> {
                     unread--; WireResponse(200, """{"ok":true,"unreadCount":$unread}""")
                 }
                 path.contains("cursor=") -> WireResponse(200,
@@ -94,7 +94,7 @@ class NotificationControllerTest {
 
     @Test fun failedMarkReadRollsBackOptimisticState() = runTest {
         val fixture = Fixture(this) { path, _ ->
-            if (path.endsWith("/read")) WireResponse(503, "")
+            if (path.contains("/read?")) WireResponse(503, "")
             else WireResponse(200,
                 """{"notifications":[${row("n1")}],"nextCursor":null,"unreadCount":1}""")
         }
@@ -120,6 +120,110 @@ class NotificationControllerTest {
         assertEquals(0, fixture.controller.unreadCount)
         assertTrue(fixture.controller.items.isEmpty())
         assertFalse(fixture.controller.loaded)
+    }
+
+    @Test fun concurrentMarkReadsSerialiseAndFailedWriteRollsBackOnlyItsDelta() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var readCalls = 0
+        val fixture = Fixture(this) { path, _ ->
+            when {
+                path.contains("/n1/read?") -> {
+                    readCalls++
+                    withContext(NonCancellable) { gate.await() }
+                    WireResponse(503, "")
+                }
+                path.contains("/n2/read?") -> { readCalls++; WireResponse(200, """{"ok":true,"unreadCount":1}""") }
+                else -> WireResponse(200,
+                    """{"notifications":[${row("n1")},${row("n2")}],"nextCursor":null,"unreadCount":2}""")
+            }
+        }
+        fixture.controller.loadFirst(); runCurrent()
+        fixture.controller.markRead(fixture.controller.items.first { it.id == "n1" })
+        fixture.controller.markRead(fixture.controller.items.first { it.id == "n2" })
+        runCurrent()
+        // Serialised: the second write has not reached the server yet.
+        assertEquals(1, readCalls)
+        assertEquals(0, fixture.controller.unreadCount)
+        gate.complete(Unit); runCurrent()
+        assertEquals(2, readCalls)
+        assertFalse(fixture.controller.items.first { it.id == "n1" }.read)
+        assertTrue(fixture.controller.items.first { it.id == "n2" }.read)
+        assertEquals(1, fixture.controller.unreadCount)
+        assertNull(fixture.controller.error)
+    }
+
+    @Test fun staleRefreshCountNeverOverwritesSettledWrite() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val fixture = Fixture(this) { path, _ ->
+            when {
+                path.startsWith(NotificationJson.UNREAD_COUNT) -> {
+                    withContext(NonCancellable) { gate.await() }
+                    WireResponse(200, """{"unreadCount":5}""")
+                }
+                path.contains("/read?") -> WireResponse(200, """{"ok":true,"unreadCount":1}""")
+                else -> WireResponse(200,
+                    """{"notifications":[${row("n1")},${row("n2")}],"nextCursor":null,"unreadCount":2}""")
+            }
+        }
+        fixture.controller.loadFirst(); runCurrent()
+        fixture.controller.refreshUnread(); runCurrent()
+        fixture.controller.markRead(fixture.controller.items.first { it.id == "n1" }); runCurrent()
+        assertEquals(1, fixture.controller.unreadCount)
+        gate.complete(Unit); runCurrent()
+        assertEquals(1, fixture.controller.unreadCount)
+    }
+
+    @Test fun clearAndAccountSwitchRebuildRepositoryAgainstNewSession() = runTest {
+        // Real repository() path (no injected repository): the session-bound
+        // closure must be dropped on clear/switch or every later request
+        // dies on the stale epoch forever.
+        val sessions = MemorySessionStore()
+        var id = "account_notif_a"; var token = "native_notif_a"
+        val seenTokens = mutableListOf<String>()
+        val account = AccountController(PortalRepository(object : PortalTransport {
+            override suspend fun request(path: String, body: String?, session: Secret?) = when (path) {
+                "/api/portal/password/session" -> WireResponse(200, """{"session":{"sessionRef":"$token",
+                    "accountId":"$id","issuedAt":"2026-12-28T00:00:00.000Z",
+                    "expiresAt":"2026-12-28T00:30:00.000Z"}}""")
+                "/api/portal/resources/current/overview" ->
+                    WireResponse(200, """{"resource":{"state":"none"}}""")
+                else -> throw AssertionError("No other Portal request in this offline fixture: $path")
+            }
+            override suspend fun notifications(path: String, body: String?, session: Secret): WireResponse {
+                seenTokens += session.value
+                val count = if (session.value.endsWith("_a")) 3 else 7
+                return WireResponse(200, """{"unreadCount":$count}""")
+            }
+        }, object : DeliveryStore {
+            override fun read(): DeliveryRecord? = null
+            override fun save(record: DeliveryRecord) = throw AssertionError("No delivery writes")
+            override fun clear() = Unit
+        }, OriginPolicy("https://portal.invalid", setOf("https://sub.invalid")), { 0L }, { now },
+            subscription = SubscriptionSource { throw AssertionError("No subscription requests") },
+            sessions = sessions, profiles = MemoryLocalProfileStore()), this)
+        fun login() {
+            account.account = "fixture@example.invalid"; account.password = "fixture"; account.answer = "3"
+            account.challenge = com.gccwebos.android.portal.HumanChallenge("q", "1 + 2"); account.login()
+        }
+        login(); runCurrent()
+        assertTrue(account.authenticated)
+        account.notifications.refreshUnread(); runCurrent()
+        assertEquals(3, account.notifications.unreadCount)
+        // Switch account through foreground revalidation of a replaced session.
+        sessions.save(com.gccwebos.android.portal.SavedSession(
+            Secret("native_notif_b"), "account_notif_b", now.plusSeconds(1800), 1800000, now, 0))
+        account.onForeground(); runCurrent()
+        assertEquals("account_notif_b", account.authenticatedAccountId)
+        assertEquals(0, account.notifications.unreadCount)
+        account.notifications.refreshUnread(); runCurrent()
+        assertEquals(7, account.notifications.unreadCount)
+        assertEquals(listOf("native_notif_a", "native_notif_b"), seenTokens)
+        // Explicit logout + re-login also rebuilds instead of staying dead.
+        account.logout(); runCurrent()
+        id = "account_notif_b"; token = "native_notif_b"
+        login(); runCurrent()
+        account.notifications.refreshUnread(); runCurrent()
+        assertEquals(7, account.notifications.unreadCount)
     }
 
     @Test fun signedOutControllerNeverRequests() = runTest {

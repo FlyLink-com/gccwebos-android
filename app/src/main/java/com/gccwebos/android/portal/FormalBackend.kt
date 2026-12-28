@@ -92,8 +92,8 @@ internal object FormalBackend {
     }
 
     /**
-     * Notification read query whitelist: `limit` (list only, capped at one
-     * 20-row page so the response stays inside the 64 KB transport bound),
+     * Notification query whitelist: `limit` (list only, capped at one
+     * 10-row page; the transport hard-bounds responses at 64 KB),
      * the exact client triple, and an opaque cursor. Anything else is null.
      */
     private fun notificationQuerySuffix(base: String, query: String?): String? {
@@ -113,7 +113,7 @@ internal object FormalBackend {
             return if (values.keys == setOf("platform", "appVersion", "versionCode")) "?$client" else null
         }
         val limit = values["limit"]?.toIntOrNull() ?: return null
-        if (limit !in 1..20) return null
+        if (limit !in 1..10) return null
         val cursor = values["cursor"]
         if (cursor != null && !Regex("[A-Za-z0-9._~+/=-]{1,512}").matches(cursor)) return null
         val keys = setOf("limit", "platform", "appVersion", "versionCode") +
@@ -121,6 +121,23 @@ internal object FormalBackend {
         if (values.keys != keys) return null
         return "?limit=$limit&$client" +
             if (cursor == null) "" else "&cursor=${java.net.URLEncoder.encode(cursor, "UTF-8")}"
+    }
+
+    /** Exact client triple for the notification read writes; anything else is null. */
+    private fun notificationClientSuffix(query: String?): String? {
+        if (query == null) return null
+        val parts = query.split('&').map { it.split('=', limit = 2) }
+        if (parts.any { it.size != 2 }) return null
+        val values = parts.associate { it[0] to java.net.URLDecoder.decode(it[1], "UTF-8") }
+        if (values.size != parts.size || values.keys != setOf("platform", "appVersion", "versionCode"))
+            return null
+        if (values["platform"] != "android") return null
+        val appVersion = values["appVersion"] ?: return null
+        if (!Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,31}").matches(appVersion)) return null
+        val versionCode = values["versionCode"]?.toLongOrNull() ?: return null
+        if (versionCode !in 1..2_100_000_000L) return null
+        return "?platform=android&appVersion=${java.net.URLEncoder.encode(appVersion, "UTF-8")}" +
+            "&versionCode=$versionCode"
     }
 
     /** The five user money writes plus the two notification read writes; anything else fails closed. */
@@ -149,13 +166,19 @@ internal object FormalBackend {
         if (path == "/api/portal/referral/link" && keys.isEmpty()) {
             return Mapped("/api/write/v1/me/referral/link", "{}", "referral-${newKey()}")
         }
-        if (path == "/api/portal/notifications/read-all" && keys.isEmpty()) {
-            return Mapped("/api/write/v1/me/notifications/read-all", "{}", "notification-${newKey()}")
+        // Notification read writes carry the client view parameters in the
+        // query; strip, whitelist-validate and forward exactly those three.
+        val writeBase = path.substringBefore('?')
+        val writeQuery = if ('?' in path) path.substringAfter('?') else null
+        if (writeBase == "/api/portal/notifications/read-all" && keys.isEmpty()) {
+            val suffix = notificationClientSuffix(writeQuery) ?: return null
+            return Mapped("/api/write/v1/me/notifications/read-all$suffix", "{}", "notification-${newKey()}")
         }
-        Regex("^/api/portal/notifications/([^/]+)/read$").matchEntire(path)?.let {
+        Regex("^/api/portal/notifications/([^/]+)/read$").matchEntire(writeBase)?.let {
             val id = it.groupValues[1]
             if (keys.isEmpty() && refPattern.matches(id) && id != "read-all" && id != "unread-count") {
-                return Mapped("/api/write/v1/me/notifications/$id/read", "{}", "notification-${newKey()}")
+                val suffix = notificationClientSuffix(writeQuery) ?: return null
+                return Mapped("/api/write/v1/me/notifications/$id/read$suffix", "{}", "notification-${newKey()}")
             }
             return null
         }

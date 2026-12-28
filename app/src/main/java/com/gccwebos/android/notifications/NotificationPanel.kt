@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -135,7 +136,8 @@ internal fun NotificationPanel(
     DisposableEffect(updateController) { onDispose { updateController.close() } }
     val installer = rememberInAppUpdateController()
     val updateState by updateController.state.collectAsState()
-    var updateNotice by remember { mutableStateOf<String?>(null) }
+    var updateNotice by remember { mutableStateOf<Int?>(null) }
+    val english = LocalConfiguration.current.locales[0].language == "en" 
     var browserError by remember { mutableStateOf(false) }
     fun openBrowser(url: String) {
         browserError = try {
@@ -153,11 +155,11 @@ internal fun NotificationPanel(
     LaunchedEffect(updateState) {
         val result = (updateState as? UpdateState.Finished)?.result ?: return@LaunchedEffect
         updateNotice = when (result) {
-            UpdateResult.UpToDate -> "当前已是最新版本"
-            UpdateResult.Unavailable -> "官网暂未发布正式 APK"
-            UpdateResult.InvalidManifest -> "官网版本信息无效，已停止下载入口"
-            UpdateResult.NetworkError -> "版本信息暂不可用，请稍后重试"
-            UpdateResult.UnsupportedBuild -> "测试包不提供正式版覆盖升级"
+            UpdateResult.UpToDate -> R.string.notifications_update_up_to_date
+            UpdateResult.Unavailable -> R.string.notifications_update_unavailable
+            UpdateResult.InvalidManifest -> R.string.notifications_update_invalid
+            UpdateResult.NetworkError -> R.string.notifications_update_network
+            UpdateResult.UnsupportedBuild -> R.string.notifications_update_unsupported
             is UpdateResult.NewVersion -> null
         }
     }
@@ -188,15 +190,22 @@ internal fun NotificationPanel(
             modifier = Modifier.heightIn(min = 48.dp).testTag("notifications-read-all"),
         ) { Text(stringResource(R.string.notifications_read_all)) }
     }
-    TransientReadError(state.error, Modifier.testTag("notifications-error"))
+    TransientReadError(state.error?.let { kind ->
+        stringResource(when (kind) {
+            NotificationError.SessionExpired -> R.string.notifications_error_session_expired
+            NotificationError.Unavailable -> R.string.notifications_error_unavailable
+            NotificationError.Generic -> R.string.notifications_error_generic
+        })
+    }, Modifier.testTag("notifications-error"))
     if (state.error != null && !state.loaded) {
         TextButton(
             onClick = state::loadFirst, enabled = !state.listBusy,
             modifier = Modifier.heightIn(min = 48.dp).testTag("notifications-retry"),
         ) { Text(stringResource(R.string.notifications_retry)) }
     }
-    updateNotice?.let { SupportingText(it, Modifier.testTag("notifications-update-notice")) }
-    if (browserError) SupportingText("无法打开浏览器", Modifier.testTag("notifications-browser-error"))
+    updateNotice?.let { SupportingText(stringResource(it), Modifier.testTag("notifications-update-notice")) }
+    if (browserError) SupportingText(stringResource(R.string.notifications_browser_error),
+        Modifier.testTag("notifications-browser-error"))
 
     when {
         !state.loaded && state.listBusy ->
@@ -214,6 +223,7 @@ internal fun NotificationPanel(
             state.items.forEach { item ->
                 NotificationRow(
                     item = item,
+                    english = english,
                     expanded = expandedId == item.id,
                     onOpen = { open(item) },
                     onDownload = { downloadUpdate(item) },
@@ -243,6 +253,7 @@ internal fun NotificationPanel(
 @Composable
 private fun NotificationRow(
     item: AppNotification,
+    english: Boolean,
     expanded: Boolean,
     onOpen: () -> Unit,
     onDownload: () -> Unit,
@@ -264,7 +275,7 @@ private fun NotificationRow(
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(GccSpacing.ExtraSmall)) {
                 Text(
-                    item.title,
+                    item.title(english),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = if (item.read) FontWeight.Normal else FontWeight.SemiBold,
                     color = if (item.read) Brand.Muted else Brand.Text,
@@ -272,9 +283,9 @@ private fun NotificationRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.testTag("notification-title-${item.id}"),
                 )
-                if (item.body.isNotBlank()) {
+                if (item.body(english).isNotBlank()) {
                     Text(
-                        item.body,
+                        item.body(english),
                         style = MaterialTheme.typography.bodySmall, color = Brand.Muted,
                         maxLines = if (expanded) Int.MAX_VALUE else 2,
                         overflow = TextOverflow.Ellipsis,

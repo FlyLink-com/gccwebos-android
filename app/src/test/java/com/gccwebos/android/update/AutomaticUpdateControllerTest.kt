@@ -120,12 +120,14 @@ class AutomaticUpdateControllerTest {
         }
     }
 
-    @Test fun dismissedVersionAndLowerVersionsStaySuppressedAcrossControllerRecreation() = runTest {
+    @Test fun belowMinimumPromptsAgainAcrossRecreationDespiteWasPrompted() = runTest {
+        // An unsupported build is exempt from wasPrompted suppression: a
+        // dismissed prompt returns on a later launch until the user upgrades.
         for (code in listOf(8L, 9L)) {
             val state = AutomaticUpdateController(backgroundScope, UpdateRepository { manifest(code) },
                 Store().apply { prompted = 9 }, 7, official, false, clock = { 100_000L },
                 ioDispatcher = StandardTestDispatcher(testScheduler))
-            state.onForeground(); runCurrent(); assertNull(state.prompt.value)
+            state.onForeground(); runCurrent(); assertNotNull(state.prompt.value)
         }
     }
 

@@ -33,15 +33,20 @@ internal fun LedgerPanel(account: AccountController, state: CommerceController, 
     val rows = state.ledgerPage?.entries
     val groups = remember(rows) { rows?.let(LedgerPresentation::displayGroups) }
     val detail = selectedGroup?.takeIf { state.canOperate() && groups?.any { g -> g.id == it.id } == true }
-    // A notification deep link opens its order's ledger detail once the first
-    // page lands; a ref outside the loaded page simply leaves the list shown.
-    var initialHandled by remember(state, account.authSessionGeneration, initialOrderRef) { mutableStateOf(false) }
-    LaunchedEffect(groups, initialOrderRef, initialHandled) {
-        if (!initialHandled && initialOrderRef != null && groups != null) {
-            initialHandled = true
+    // A notification deep link opens its order's ledger detail once it is in
+    // the loaded pages; until then (including after loading earlier pages) a
+    // hint says so instead of silently landing on the plain list.
+    var initialOpened by remember(state, account.authSessionGeneration, initialOrderRef) { mutableStateOf(false) }
+    LaunchedEffect(groups, initialOrderRef, initialOpened) {
+        if (!initialOpened && initialOrderRef != null && groups != null) {
             groups.firstOrNull { group -> group.entries.any { it.relatedOrderRef == initialOrderRef } }
-                ?.let { selectedGroup = it }
+                ?.let { selectedGroup = it; initialOpened = true }
         }
+    }
+    if (initialOrderRef != null && !initialOpened && rows != null && !state.busy) {
+        SupportingText(androidx.compose.ui.res.stringResource(
+            com.gccwebos.android.R.string.ledger_initial_order_missing),
+            Modifier.testTag("ledger-initial-order-missing"))
     }
     // One flat 流水: every balance change in server order, no tabs, no date or category sections.
     HistoryListCard(Modifier.testTag("ledger-container")) {

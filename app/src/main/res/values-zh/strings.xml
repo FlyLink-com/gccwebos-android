@@ -27,4 +27,14 @@
     <string name="notifications_download_update">下载更新</string>
     <string name="notifications_unread_item">未读</string>
     <string name="notifications_tab_unread">%1$s，%2$d 条未读消息</string>
+    <string name="notifications_error_session_expired">登录已到期，请重新登录。</string>
+    <string name="notifications_error_unavailable">消息通知当前未开放或暂不可用。</string>
+    <string name="notifications_error_generic">消息暂时无法获取，请稍后重试。</string>
+    <string name="notifications_browser_error">无法打开浏览器</string>
+    <string name="notifications_update_up_to_date">当前已是最新版本</string>
+    <string name="notifications_update_unavailable">官网暂未发布正式 APK</string>
+    <string name="notifications_update_invalid">官网版本信息无效，已停止下载入口</string>
+    <string name="notifications_update_network">版本信息暂不可用，请稍后重试</string>
+    <string name="notifications_update_unsupported">测试包不提供正式版覆盖升级</string>
+    <string name="ledger_initial_order_missing">未找到该订单的流水，可加载更早账单查看。</string>
 </resources>

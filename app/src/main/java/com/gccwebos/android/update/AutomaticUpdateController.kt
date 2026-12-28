@@ -61,10 +61,11 @@ internal class AutomaticUpdateController(
                     if (!store.tryBeginCheck(clock(), AUTOMATIC_UPDATE_INTERVAL_MILLIS)) return@withContext null
                     val checked = repository.check(versionCode, applicationId) as? UpdateResult.NewVersion
                     // Ordinary new versions only light the notification badge now;
-                    // the automatic prompt is reserved for below-minimum builds.
-                    // Manual checks (UpdatePanel / notification entry) are unaffected.
+                    // the automatic prompt is reserved for below-minimum builds,
+                    // which also skip the wasPrompted suppression so an unsupported
+                    // build keeps prompting on later launches. Manual checks
+                    // (UpdatePanel / notification entry) are unaffected.
                     checked?.takeIf { it.belowMinimum }
-                        ?.takeUnless { store.wasPrompted(it.release.versionCode) }
                 }
                 coroutineContext.ensureActive()
                 if (!closed && foreground && generation == expected &&

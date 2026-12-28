@@ -27,4 +27,14 @@
     <string name="notifications_download_update">Download update</string>
     <string name="notifications_unread_item">Unread</string>
     <string name="notifications_tab_unread">%1$s, %2$d unread messages</string>
+    <string name="notifications_error_session_expired">Your session has expired. Please sign in again.</string>
+    <string name="notifications_error_unavailable">Notifications are not available yet.</string>
+    <string name="notifications_error_generic">Messages could not be loaded. Please try again later.</string>
+    <string name="notifications_browser_error">Could not open the browser</string>
+    <string name="notifications_update_up_to_date">You are on the latest version</string>
+    <string name="notifications_update_unavailable">No official APK is published yet</string>
+    <string name="notifications_update_invalid">Official version info is invalid; downloads are paused</string>
+    <string name="notifications_update_network">Version info is unavailable. Please try again later</string>
+    <string name="notifications_update_unsupported">Test builds cannot upgrade to the official release</string>
+    <string name="ledger_initial_order_missing">That order is not in the loaded records yet. Load earlier records to find it.</string>
 </resources>

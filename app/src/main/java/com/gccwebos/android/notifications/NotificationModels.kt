@@ -13,8 +13,9 @@ import java.net.URLEncoder
  * on Android those travel the relay whitelist like every other business call,
  * so the internal paths below are translated by FormalBackend to
  * `/api/read/v1/me/notifications...` and `/api/write/v1/me/notifications...`.
- * One page is capped at [NotificationJson.PAGE_SIZE] rows so a page of
- * bilingual titles/bodies stays well inside the transport's 64 KB bound.
+ * One page is capped at [NotificationJson.PAGE_SIZE] rows; the transport
+ * hard-bounds every response at 64 KB, so the page size keeps a page of
+ * bilingual titles/bodies comfortably under that bound.
  */
 internal data class AppNotification(
     val id: String,
@@ -34,8 +35,11 @@ internal data class AppNotification(
     val createdAtMs: Long,
     val read: Boolean,
 ) {
-    val title: String get() = titleZh.ifBlank { titleEn }
-    val body: String get() = bodyZh.ifBlank { bodyEn }
+    /** Locale-selected copy; the other language is only a blank fallback. */
+    fun title(english: Boolean): String =
+        if (english) titleEn.ifBlank { titleZh } else titleZh.ifBlank { titleEn }
+    fun body(english: Boolean): String =
+        if (english) bodyEn.ifBlank { bodyZh } else bodyZh.ifBlank { bodyEn }
     val isVersionUpdate: Boolean get() = kind == NotificationJson.KIND_VERSION_UPDATE
 }
 
@@ -51,7 +55,7 @@ internal class NotificationFailure(val status: Int) : Exception("Notification re
 internal enum class NotificationDestination { VersionUpdate, Orders, Plans, Ticket, Expand }
 
 internal object NotificationJson {
-    const val PAGE_SIZE = 20
+    const val PAGE_SIZE = 10
     const val KIND_VERSION_UPDATE = "version_update"
     const val LIST = "/api/portal/notifications"
     const val UNREAD_COUNT = "/api/portal/notifications/unread-count"
@@ -78,8 +82,12 @@ internal object NotificationJson {
 
     fun readPath(id: String): String {
         require(idPattern.matches(id))
-        return "$LIST/$id/read"
+        // The read writes carry the same client view parameters as the reads
+        // so the backend can scope the version entry it marks read.
+        return "$LIST/$id/read?${clientQuery()}"
     }
+
+    fun readAllPath(): String = "$READ_ALL?${clientQuery()}" 
 
     /** Exact internal request shapes; anything else fails closed in the repository gate. */
     fun validRequest(path: String, body: String?): Boolean {
@@ -88,8 +96,8 @@ internal object NotificationJson {
         return when {
             base == LIST && body == null -> validListQuery(query)
             base == UNREAD_COUNT && body == null -> validClientQuery(query)
-            base == READ_ALL && query == null -> body == "{}"
-            query == null && body == "{}" -> readId(base) != null
+            base == READ_ALL && body == "{}" -> validClientQuery(query)
+            body == "{}" && readId(base) != null -> validClientQuery(query)
             else -> false
         }
     }
@@ -204,18 +212,20 @@ internal object NotificationJson {
         return root.integer("unreadCount", 0, 1_000_000).toInt()
     }
 
+    /**
+     * Exact backend kind enum; actionType is consulted only as the same exact
+     * enum when kind is unrecognised. Unknown kinds expand in place.
+     */
     fun destination(item: AppNotification): NotificationDestination {
-        if (item.isVersionUpdate) return NotificationDestination.VersionUpdate
-        val action = item.actionType?.lowercase().orEmpty()
-        val kind = item.kind.lowercase()
-        fun matches(vararg words: String) = words.any { action.contains(it) || kind.contains(it) }
-        return when {
-            matches("ticket", "support") -> NotificationDestination.Ticket
-            matches("plan", "subscription", "expir", "renew") -> NotificationDestination.Plans
-            matches("order", "wallet", "ledger", "recharge", "payment", "credit", "coin") ->
-                NotificationDestination.Orders
-            else -> NotificationDestination.Expand
+        fun exact(value: String?): NotificationDestination? = when (value) {
+            KIND_VERSION_UPDATE -> NotificationDestination.VersionUpdate
+            "support_reply", "support_resolved" -> NotificationDestination.Ticket
+            "payment_credited", "wallet_credit" -> NotificationDestination.Orders
+            "plan_expiring" -> NotificationDestination.Plans
+            "announcement" -> NotificationDestination.Expand
+            else -> null
         }
+        return exact(item.kind) ?: exact(item.actionType) ?: NotificationDestination.Expand
     }
 
     /**
@@ -225,7 +235,8 @@ internal object NotificationJson {
     fun ticketUrl(item: AppNotification): String {
         val url = item.actionUrl ?: return TICKET_FALLBACK_URL
         val uri = try { java.net.URI(url) } catch (_: Exception) { return TICKET_FALLBACK_URL }
-        return if (uri.scheme == "https" && uri.host == "web.flinkvpn.com" && uri.userInfo == null) url
+        return if (uri.scheme == "https" && uri.host == "web.flinkvpn.com" && uri.userInfo == null &&
+            (uri.port == -1 || uri.port == 443)) url
             else TICKET_FALLBACK_URL
     }
 
@@ -244,7 +255,7 @@ internal class NotificationRepository(private val request: suspend (String, Stri
         read(NotificationJson.readPath(id), "{}", NotificationJson::readResult)
 
     suspend fun markAllRead(): Int =
-        read(NotificationJson.READ_ALL, "{}", NotificationJson::readResult)
+        read(NotificationJson.readAllPath(), "{}", NotificationJson::readResult)
 
     private suspend fun <T> read(path: String, body: String?, project: (String) -> T): T {
         val response = request(path, body)

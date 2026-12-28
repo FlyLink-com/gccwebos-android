@@ -12,14 +12,26 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** Panel-localised failure kinds; the controller carries no UI copy. */
+internal enum class NotificationError { SessionExpired, Unavailable, Generic }
 
 /**
  * Account-scoped notification state, hung off [AccountController] so the
  * bottom-bar badge, the Mine row and the list page all read one source.
  * Session-generation guard mirrors ReferralController: every request captures
  * the auth generation at dispatch and its result is dropped if the account
- * changed underneath it; switching or signing out clears everything so one
- * account's unread count can never surface under another.
+ * changed underneath it; switching or signing out clears everything —
+ * including the session-bound repository, which is rebuilt against the new
+ * session on next use — so one account's unread count can never surface
+ * under another and a re-login is never stuck on a dead binding.
+ *
+ * Optimistic read writes are serialised and sequence-numbered: only the
+ * latest write's server count reconciles the badge, a failed write rolls
+ * back only its own item(s) and count delta, and a refresh/load that raced
+ * a mutation never writes its stale count back.
  */
 internal class NotificationController(
     private val account: AccountController,
@@ -37,22 +49,33 @@ internal class NotificationController(
         private set
     var listBusy by mutableStateOf(false)
         private set
-    var error by mutableStateOf<String?>(null)
+    var error by mutableStateOf<NotificationError?>(null)
         private set
 
+    /** Test-injected repository survives [clear]; the production one is session-bound and rebuilt. */
+    private val injectedRepository = initialRepository
     private var repo = initialRepository
     private var boundEpoch = account.authSessionGeneration
     private var unreadJob: Job? = null
     private var listJob: Job? = null
-    private var writeJob: Job? = null
+    private val writeJobs = mutableSetOf<Job>()
+    private val writeMutex = Mutex()
     private var unreadRequest = 0L
     private var listRequest = 0L
+    /** Bumped by every optimistic mutation; stale counts check against it. */
+    private var mutationSequence = 0L
+    private var pendingWrites = 0
+    private val pendingReadIds = mutableSetOf<String>()
+    private var pendingReadAll = false
 
     /** Immediate clear on account switch / sign-out / expiry (no cross-account residue). */
     fun clear() {
-        unreadRequest++; listRequest++
-        unreadJob?.cancel(); listJob?.cancel(); writeJob?.cancel()
-        unreadJob = null; listJob = null; writeJob = null
+        unreadRequest++; listRequest++; mutationSequence++
+        unreadJob?.cancel(); listJob?.cancel()
+        writeJobs.forEach { it.cancel() }; writeJobs.clear()
+        unreadJob = null; listJob = null
+        pendingWrites = 0; pendingReadIds.clear(); pendingReadAll = false
+        repo = injectedRepository
         unreadCount = 0; items = emptyList(); nextCursor = null
         loaded = false; listBusy = false; error = null
         boundEpoch = account.authSessionGeneration
@@ -95,16 +118,22 @@ internal class NotificationController(
         }.also { repo = it }
     }
 
+    /** A count may publish only if no mutation raced it and no write is still settling. */
+    private fun countPublishable(mutationAtDispatch: Long): Boolean =
+        mutationAtDispatch == mutationSequence && pendingWrites == 0
+
     /** Unread count only; failures stay silent so the badge never blocks the shell. */
     fun refreshUnread() {
         if (!ready() || unreadJob?.isActive == true) return
         val epoch = boundEpoch
         val request = ++unreadRequest
+        val mutationAtDispatch = mutationSequence
         unreadJob = scope.launch {
             try {
                 val count = repository(epoch).unreadCount()
                 ensureCurrent(epoch)
-                if (unreadRequest == request) unreadCount = count
+                if (unreadRequest == request && countPublishable(mutationAtDispatch))
+                    unreadCount = count
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
@@ -120,28 +149,35 @@ internal class NotificationController(
         load(cursor = cursor, append = true)
     }
 
+    /** Server rows merged with still-pending optimistic reads. */
+    private fun mergePending(rows: List<AppNotification>): List<AppNotification> =
+        if (pendingReadAll) rows.map { it.copy(read = true) }
+        else rows.map { if (it.id in pendingReadIds) it.copy(read = true) else it }
+
     private fun load(cursor: String?, append: Boolean) {
         if (!ready() || listBusy) return
         val epoch = boundEpoch
         val request = ++listRequest
+        val mutationAtDispatch = mutationSequence
         listBusy = true; error = null
         listJob = scope.launch {
             try {
                 val page = repository(epoch).list(cursor)
                 ensureCurrent(epoch)
                 if (listRequest != request) return@launch
+                val merged = mergePending(page.notifications)
                 items = if (append) {
                     val known = items.map { it.id }.toSet()
-                    NotificationJson.pinnedFirst(items + page.notifications.filter { it.id !in known })
-                } else page.notifications
+                    NotificationJson.pinnedFirst(items + merged.filter { it.id !in known })
+                } else merged
                 nextCursor = page.nextCursor
-                unreadCount = page.unreadCount
+                if (countPublishable(mutationAtDispatch)) unreadCount = page.unreadCount
                 loaded = true
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
                 if (epoch == account.authSessionGeneration && listRequest == request) {
-                    error = failureMessage(failure)
+                    error = failureKind(failure)
                     expireSessionIfNeeded(failure)
                 }
             } finally {
@@ -153,22 +189,31 @@ internal class NotificationController(
     fun markRead(item: AppNotification) {
         if (!ready() || item.read) return
         val epoch = boundEpoch
-        val beforeItems = items; val beforeCount = unreadCount
+        val sequence = ++mutationSequence
+        pendingWrites++
+        pendingReadIds += item.id
         items = items.map { if (it.id == item.id) it.copy(read = true) else it }
         unreadCount = (unreadCount - 1).coerceAtLeast(0)
-        writeJob = scope.launch {
+        launchWrite {
             try {
-                val count = repository(epoch).markRead(item.id)
+                val count = writeMutex.withLock { repository(epoch).markRead(item.id) }
                 ensureCurrent(epoch)
-                unreadCount = count
+                pendingReadIds -= item.id
+                items = items.map { if (it.id == item.id) it.copy(read = true) else it }
+                if (sequence == mutationSequence) unreadCount = count
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
                 if (epoch == account.authSessionGeneration) {
-                    items = beforeItems; unreadCount = beforeCount
-                    error = failureMessage(failure)
+                    // Roll back only this item and its count delta.
+                    pendingReadIds -= item.id
+                    items = items.map { if (it.id == item.id) it.copy(read = false) else it }
+                    unreadCount += 1
+                    if (sequence == mutationSequence) error = failureKind(failure)
                     expireSessionIfNeeded(failure)
                 }
+            } finally {
+                if (epoch == account.authSessionGeneration && pendingWrites > 0) pendingWrites--
             }
         }
     }
@@ -176,32 +221,51 @@ internal class NotificationController(
     fun markAllRead() {
         if (!ready() || unreadCount == 0 && items.none { !it.read }) return
         val epoch = boundEpoch
-        val beforeItems = items; val beforeCount = unreadCount
+        val sequence = ++mutationSequence
+        val beforeCount = unreadCount
+        val unreadIds = items.filter { !it.read }.map { it.id }.toSet()
+        pendingWrites++
+        pendingReadAll = true
         items = items.map { it.copy(read = true) }
         unreadCount = 0
-        writeJob = scope.launch {
+        launchWrite {
             try {
-                val count = repository(epoch).markAllRead()
+                val count = writeMutex.withLock { repository(epoch).markAllRead() }
                 ensureCurrent(epoch)
-                unreadCount = count
+                pendingReadAll = false
+                items = items.map { if (it.id in unreadIds) it.copy(read = true) else it }
+                if (sequence == mutationSequence) unreadCount = count
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
                 if (epoch == account.authSessionGeneration) {
-                    items = beforeItems; unreadCount = beforeCount
-                    error = failureMessage(failure)
+                    // Roll back only the rows and count this write took.
+                    pendingReadAll = false
+                    items = items.map { if (it.id in unreadIds) it.copy(read = false) else it }
+                    unreadCount += beforeCount
+                    if (sequence == mutationSequence) error = failureKind(failure)
                     expireSessionIfNeeded(failure)
                 }
+            } finally {
+                if (epoch == account.authSessionGeneration && pendingWrites > 0) pendingWrites--
             }
         }
     }
 
-    private fun failureMessage(failure: Exception): String = when {
+    private fun launchWrite(block: suspend () -> Unit) {
+        lateinit var job: Job
+        job = scope.launch {
+            try { block() } finally { writeJobs -= job }
+        }
+        writeJobs += job
+    }
+
+    private fun failureKind(failure: Exception): NotificationError = when {
         failure is PortalFailure && failure.reason == PortalFailure.Reason.SESSION_EXPIRED ->
-            "登录已到期，请重新登录。"
+            NotificationError.SessionExpired
         failure is NotificationFailure && failure.status == 404 ->
-            "消息通知当前未开放或暂不可用。"
-        else -> "消息暂时无法获取，请稍后重试。"
+            NotificationError.Unavailable
+        else -> NotificationError.Generic
     }
 
     private fun expireSessionIfNeeded(failure: Exception) {

@@ -64,7 +64,7 @@ internal class HttpsPortalTransport(
     }
     override suspend fun notifications(path: String, body: String?, session: Secret): WireResponse {
         require(com.gccwebos.android.notifications.NotificationJson.validRequest(path, body))
-        // One 20-row page per read keeps the response inside this 64 KB bound.
+        // 10-row pages; this 64 KB bound is the transport hard limit.
         return formal(path, body, session, null, 65536)
     }
     override suspend fun commerce(path: String, body: String?, session: Secret, key: String?): WireResponse =

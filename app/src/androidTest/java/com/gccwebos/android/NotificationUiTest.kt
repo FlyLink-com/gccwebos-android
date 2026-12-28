@@ -49,7 +49,7 @@ class NotificationUiTest {
     @Test fun badgeCapsAndMineRowShowsUnreadCapsule() {
         compose.setContent {
             GccTheme {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     UnreadBadge(120, "badge-cap")
                     UnreadBadge(0, "badge-zero")
                     MineMenuRow("消息通知", "mine-notifications", badgeCount = 5) {}
@@ -59,7 +59,7 @@ class NotificationUiTest {
         compose.onNodeWithTag("badge-cap").assertIsDisplayed()
         compose.onNodeWithText("99+").assertIsDisplayed()
         compose.onNodeWithTag("badge-zero").assertDoesNotExist()
-        compose.onNodeWithTag("mine-notifications-badge").assertIsDisplayed()
+        compose.onNodeWithTag("mine-notifications-badge").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("5").assertIsDisplayed()
     }
 
@@ -91,8 +91,9 @@ class NotificationUiTest {
         compose.onNodeWithTag("notification-ver1").assertIsDisplayed()
         compose.onNodeWithTag("notification-download-ver1").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("notification-download-ver1").assertIsDisplayed()
+        compose.onNodeWithTag("notification-order1").performScrollTo()
         compose.onNodeWithTag("notification-unread-order1").assertExists()
-        compose.onNodeWithTag("notification-order1").performScrollTo().performClick()
+        compose.onNodeWithTag("notification-order1").performClick()
         compose.waitForIdle()
         assertEquals("ord_1", openedOrder)
     }

@@ -31,6 +31,9 @@ class AutomaticSubscriptionUiTest {
         val now = Instant.parse("2026-09-30T00:00:00Z")
         val wire = object : PortalTransport {
             override suspend fun request(path: String, body: String?, session: Secret?): WireResponse {
+                // Notification unread refresh rides along with login; not part of path assertions.
+                if (path.startsWith("/api/portal/notifications"))
+                    return WireResponse(200, """{"unreadCount":0,"notifications":[],"nextCursor":null}""")
                 paths += path
                 if (body != null) writePaths += path
                 return when (path) {

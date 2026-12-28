@@ -15,4 +15,26 @@
     <string name="unknown_usage">剩余流量：未采集
 有效期：待后台确认</string>
     <string name="build_stage">原生功能测试版 · 0.4.0</string>
+    <string name="notifications_title">消息通知</string>
+    <string name="notifications_row_subtitle">到账、套餐到期、工单与版本更新</string>
+    <string name="notifications_row_subtitle_signed_out">登录后查看你的消息</string>
+    <string name="notifications_read_all">全部已读</string>
+    <string name="notifications_retry">重试</string>
+    <string name="notifications_load_more">加载更早消息</string>
+    <string name="notifications_empty">暂无消息</string>
+    <string name="notifications_empty_hint">到账、套餐到期、工单回复和版本更新会显示在这里。</string>
+    <string name="notifications_login_hint">登录后查看消息通知</string>
+    <string name="notifications_download_update">下载更新</string>
+    <string name="notifications_unread_item">未读</string>
+    <string name="notifications_tab_unread">%1$s，%2$d 条未读消息</string>
+    <string name="notifications_error_session_expired">登录已到期，请重新登录。</string>
+    <string name="notifications_error_unavailable">消息通知当前未开放或暂不可用。</string>
+    <string name="notifications_error_generic">消息暂时无法获取，请稍后重试。</string>
+    <string name="notifications_browser_error">无法打开浏览器</string>
+    <string name="notifications_update_up_to_date">当前已是最新版本</string>
+    <string name="notifications_update_unavailable">官网暂未发布正式 APK</string>
+    <string name="notifications_update_invalid">官网版本信息无效，已停止下载入口</string>
+    <string name="notifications_update_network">版本信息暂不可用，请稍后重试</string>
+    <string name="notifications_update_unsupported">测试包不提供正式版覆盖升级</string>
+    <string name="ledger_initial_order_missing">未找到该订单的流水，可加载更早账单查看。</string>
 </resources>

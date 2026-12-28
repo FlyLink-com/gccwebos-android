@@ -19,6 +19,10 @@ interface PortalTransport {
         require(ReferralJson.validRequest(path, body))
         return request(path, body, session)
     }
+    suspend fun notifications(path: String, body: String?, session: Secret): WireResponse {
+        require(com.gccwebos.android.notifications.NotificationJson.validRequest(path, body))
+        return request(path, body, session)
+    }
 }
 /** Audited referral requests only, translated to the formal read/write routes with a Bearer token. */
 internal fun portalReferralRequest(policy: OriginPolicy, path: String, body: String?, accessToken: Secret): Request {
@@ -56,6 +60,11 @@ internal class HttpsPortalTransport(
 
     override suspend fun referral(path: String, body: String?, session: Secret): WireResponse {
         require(ReferralJson.validRequest(path, body))
+        return formal(path, body, session, null, 65536)
+    }
+    override suspend fun notifications(path: String, body: String?, session: Secret): WireResponse {
+        require(com.gccwebos.android.notifications.NotificationJson.validRequest(path, body))
+        // 10-row pages; this 64 KB bound is the transport hard limit.
         return formal(path, body, session, null, 65536)
     }
     override suspend fun commerce(path: String, body: String?, session: Secret, key: String?): WireResponse =

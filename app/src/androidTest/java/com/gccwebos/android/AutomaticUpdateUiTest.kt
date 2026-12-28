@@ -24,7 +24,7 @@ import org.junit.Test
 class AutomaticUpdateUiTest {
     @get:Rule val compose = createComposeRule()
     private val official = OfficialReleases.RELEASE_APPLICATION_ID
-    private val available = """{"schemaVersion":1,"platform":"android","channel":"stable","status":"available","versionCode":8,"versionName":"0.5.0","minSupportedVersionCode":1,"publishedAt":"2026-10-05T00:00:00Z","downloadUrl":"/android/releases/synthetic.apk","sha256":"${"a".repeat(64)}","notes":{"zh":"合成更新","en":"Synthetic update"}}"""
+    private val available = """{"schemaVersion":1,"platform":"android","channel":"stable","status":"available","versionCode":8,"versionName":"0.5.0","minSupportedVersionCode":8,"publishedAt":"2026-10-05T00:00:00Z","downloadUrl":"/android/releases/synthetic.apk","sha256":"${"a".repeat(64)}","notes":{"zh":"合成更新","en":"Synthetic update"}}"""
     private class Owner : LifecycleOwner {
         val registry = LifecycleRegistry(this)
         override val lifecycle: Lifecycle get() = registry
@@ -62,6 +62,24 @@ class AutomaticUpdateUiTest {
         }
         compose.onNodeWithTag("official-update-prompt").assertDoesNotExist()
         compose.runOnIdle { assertEquals(1, requests); assertEquals(1, actions); assertTrue(opened.isEmpty()) }
+    }
+
+    @Test fun ordinaryUpdateDoesNotAutoPrompt() {
+        // Above the minimum supported version, a newer release only lights
+        // the notification badge; the automatic prompt is reserved for
+        // below-minimum builds (the other tests use minSupported 8 > 7).
+        val ordinary = available.replace("\"minSupportedVersionCode\":8", "\"minSupportedVersionCode\":1")
+        var requests = 0
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            val lifecycle = remember { Owner().apply { registry.currentState = Lifecycle.State.RESUMED } }
+            val state = remember { AutomaticUpdateController(scope, UpdateRepository { requests++; ordinary },
+                Store(), 7, official, false, clock = { 100_000L }, ioDispatcher = Dispatchers.Main.immediate) }
+            GccTheme { AutomaticUpdateHostContent(state, lifecycle.lifecycle, { error("No browser") }) { Text("合成主页") } }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("official-update-prompt").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(1, requests) }
     }
 
     @Test fun automaticFailureHasNoLoadingErrorOrRetryUiAndNeverBlocksMainActions() {

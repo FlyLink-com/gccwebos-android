@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -413,7 +414,8 @@ internal fun CommercePanel(account: AccountController, mode: CommerceMode, state
     onRecharge: (() -> Unit)? = null, onLedger: (() -> Unit)? = null, paymentOpener: ((String) -> Unit)? = null,
     embeddedWallet: Boolean = false, defaultSelectionRequest: Int = 0, refreshRequest: Int = 0,
     catalogDisplayCache: CatalogDisplayCache? = null, onWalletBack: (() -> Unit)? = null,
-    onRechargeRecords: (() -> Unit)? = null) {
+    onRechargeRecords: (() -> Unit)? = null, initialLedgerOrderRef: String? = null,
+    onInitialLedgerOrderConsumed: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state = stateOverride ?: remember(account.authSessionGeneration) { CommerceController(account, scope, FileCommerceRecovery(context.applicationContext), includeHistory = mode == CommerceMode.Orders) }
@@ -671,7 +673,8 @@ internal fun CommercePanel(account: AccountController, mode: CommerceMode, state
         return // History has only read/local-return actions, even if a shared fixture retains a quote.
     }
     if (mode == CommerceMode.Ledger) {
-        LedgerPanel(account, state, paymentOpener = paymentOpener ?: { url -> com.gccwebos.android.payment.PaymentPage.open(context, url) }, now = now)
+        LedgerPanel(account, state, paymentOpener = paymentOpener ?: { url -> com.gccwebos.android.payment.PaymentPage.open(context, url) }, now = now,
+            initialOrderRef = initialLedgerOrderRef, onInitialOrderConsumed = onInitialLedgerOrderConsumed)
         return // Read-only history must not inherit a retained purchase confirmation.
     }
     state.quote?.takeIf { visitReady }?.let { quote ->
@@ -832,6 +835,7 @@ internal fun MinePanel(account: AccountController, autoLoad: Boolean = true, sta
     val state = stateOverride ?: remember(sessionOwner, recoveryOverride) { CommerceController(account, scope,
         recoveryOverride ?: FileCommerceRecovery(context.applicationContext), includeHistory = true) }
     var view by remember(sessionOwner) { mutableStateOf("mine") }
+    var initialOrderRef by remember(sessionOwner) { mutableStateOf<String?>(null) }
     var confirmLogout by remember(sessionOwner) { mutableStateOf(false) }
     androidx.activity.compose.BackHandler(enabled = view != "mine") {
         if (shouldCancelLoginOnBack(account)) account.cancelAuthentication() else view = "mine"
@@ -857,6 +861,10 @@ internal fun MinePanel(account: AccountController, autoLoad: Boolean = true, sta
         }
     } else if (view == "referral") {
         ReferralPanel(account, autoLoad, referralOverride, copyOverride, refreshRequest)
+    } else if (view == "notifications") {
+        com.gccwebos.android.notifications.NotificationPanel(account, autoLoad, refreshRequest,
+            onOpenOrders = { ref -> initialOrderRef = ref; view = "history" },
+            onOpenPlans = { onReturnToPlans?.invoke() })
     } else if (view != "mine") {
         val mode = when(view) {
             "history" -> CommerceMode.Ledger // one flat 流水 list; orders and ledger are no longer split
@@ -865,9 +873,10 @@ internal fun MinePanel(account: AccountController, autoLoad: Boolean = true, sta
             else -> CommerceMode.Mine
         }
         CommercePanel(account, mode, state, autoLoad, paymentOpener = paymentOpener, refreshRequest = refreshRequest,
-            onWalletBack = { view = "mine" }, onRechargeRecords = { view = "history" },
+            onWalletBack = { view = "mine" }, onRechargeRecords = { initialOrderRef = null; view = "history" },
+            initialLedgerOrderRef = initialOrderRef, onInitialLedgerOrderConsumed = { initialOrderRef = null },
             onRecharge = { view = if (account.authenticated) "recharge" else "security" },
-            onLedger = { if (account.authenticated) view = "history" else view = "security" })
+            onLedger = { initialOrderRef = null; if (account.authenticated) view = "history" else view = "security" })
         if (!account.authenticated && !account.retainingCommerceSession) BrandButton("登录账户管理钱包", { view = "security" }, modifier = Modifier.testTag("mine-login"))
     }
     if (confirmLogout) com.gccwebos.android.portal.LogoutDialog(
@@ -877,7 +886,7 @@ internal fun MinePanel(account: AccountController, autoLoad: Boolean = true, sta
         MineWelcomeCard(account, onRenew = onReturnToPlans?.takeIf { account.authenticated }, copyOverride = copyOverride)
         CommercePanel(account, CommerceMode.Mine, state, autoLoad, paymentOpener = paymentOpener, embeddedWallet = true, refreshRequest = refreshRequest,
             onRecharge = { view = if (account.authenticated) "recharge" else "security" },
-            onLedger = { if (account.authenticated) view = "history" else view = "security" })
+            onLedger = { initialOrderRef = null; if (account.authenticated) view = "history" else view = "security" })
         if (!account.authenticated && !account.retainingCommerceSession) BrandButton("登录账户管理钱包", { view = "security" }, modifier = Modifier.testTag("mine-login"))
         // ① Invite banner. Neutral copy: any reward rate belongs to the server policy on the referral screen.
         MineInviteBanner("mine-referral", !account.busy) {
@@ -886,7 +895,14 @@ internal fun MinePanel(account: AccountController, autoLoad: Boolean = true, sta
         // ② 服务与记录. The wallet has no separate row: the balance card's 钱包充值 / 订单明细 cover it.
         MineGroupLabel("服务与记录", "mine-group-service")
         SectionCard(Modifier.testTag("mine-menu"), contentPadding = PaddingValues(horizontal = GccSpacing.Medium, vertical = GccSpacing.ExtraSmall), verticalSpacing = 0.dp) {
+            MineMenuRow(stringResource(com.gccwebos.android.R.string.notifications_title), "mine-notifications", idle,
+                subtitle = stringResource(com.gccwebos.android.R.string.notifications_row_subtitle),
+                badgeCount = if (account.authenticated) account.notifications.unreadCount else 0) {
+                view = if (account.authenticated) "notifications" else "security"
+            }
+            MineRowDivider()
             MineMenuRow("订单明细", "mine-history", !state.busy && idle, subtitle = "充值、购买等余额变动流水") {
+                initialOrderRef = null
                 view = if (account.authenticated) "history" else "security"
             }
             MineRowDivider()
@@ -954,6 +970,9 @@ private fun MineSignedOutPanel(account: AccountController, onLogin: () -> Unit, 
         // The invite banner and its 立即邀请 action appear after login (referral needs an account).
         MineGroupLabel("服务与记录", "mine-group-service")
         SectionCard(Modifier.testTag("mine-menu"), contentPadding = PaddingValues(horizontal = GccSpacing.Medium, vertical = GccSpacing.ExtraSmall), verticalSpacing = 0.dp) {
+            MineMenuRow(stringResource(com.gccwebos.android.R.string.notifications_title), "mine-notifications", idle,
+                subtitle = stringResource(com.gccwebos.android.R.string.notifications_row_subtitle_signed_out), onClick = onLogin)
+            MineRowDivider()
             MineMenuRow("订单明细", "mine-history", idle, subtitle = "登录后查看余额变动流水", onClick = onLogin)
             MineRowDivider()
             MineOfficialChannelRow(MINE_OFFICIAL_CHANNEL_URL, telegramOpener) { url -> context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }

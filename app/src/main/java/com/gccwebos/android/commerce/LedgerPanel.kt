@@ -23,7 +23,8 @@ import com.gccwebos.android.portal.AccountController
 /** One opaque container; selecting a row reads no additional endpoint or transaction. */
 @Composable
 internal fun LedgerPanel(account: AccountController, state: CommerceController, paymentOpener: (String) -> Unit = {},
-                         now: java.time.Instant = java.time.Instant.now()) {
+                         now: java.time.Instant = java.time.Instant.now(), initialOrderRef: String? = null,
+                         onInitialOrderConsumed: () -> Unit = {}) {
     // An unpaid recharge order lives here and only here: 待付款 with 立即支付 straight to its payment entry, or 已失效 without a button.
     val opener by rememberUpdatedState(paymentOpener)
     val payFlow = remember(account.authSessionGeneration, state) { RechargeFlowController(account, state) { opener(it) } }
@@ -33,6 +34,21 @@ internal fun LedgerPanel(account: AccountController, state: CommerceController, 
     val rows = state.ledgerPage?.entries
     val groups = remember(rows) { rows?.let(LedgerPresentation::displayGroups) }
     val detail = selectedGroup?.takeIf { state.canOperate() && groups?.any { g -> g.id == it.id } == true }
+    // A notification deep link opens its order's ledger detail once it is in
+    // the loaded pages; until then (including after loading earlier pages) a
+    // hint says so instead of silently landing on the plain list.
+    var initialOpened by remember(state, account.authSessionGeneration, initialOrderRef) { mutableStateOf(false) }
+    LaunchedEffect(groups, initialOrderRef, initialOpened) {
+        if (!initialOpened && initialOrderRef != null && groups != null) {
+            groups.firstOrNull { group -> group.entries.any { it.relatedOrderRef == initialOrderRef } }
+                ?.let { selectedGroup = it; initialOpened = true; onInitialOrderConsumed() }
+        }
+    }
+    if (initialOrderRef != null && !initialOpened && rows != null && !state.busy) {
+        SupportingText(androidx.compose.ui.res.stringResource(
+            com.gccwebos.android.R.string.ledger_initial_order_missing),
+            Modifier.testTag("ledger-initial-order-missing"))
+    }
     // One flat 流水: every balance change in server order, no tabs, no date or category sections.
     HistoryListCard(Modifier.testTag("ledger-container")) {
         CommerceReadNotice(state, state.error?.takeUnless { state.busy }, "ledger-error")

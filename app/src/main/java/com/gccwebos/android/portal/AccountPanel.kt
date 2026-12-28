@@ -182,6 +182,9 @@ internal class AccountController(private val repository: PortalRepository, priva
     /** Survives page disposal and exact same-session foreground validation, never another identity. */
     internal var referralGenerationGuard by mutableStateOf(ReferralGenerationGuard())
         private set
+    /** Shared notification state for the bottom-bar badge, Mine row and list page; cleared on identity change. */
+    internal val notifications: com.gccwebos.android.notifications.NotificationController =
+        com.gccwebos.android.notifications.NotificationController(this, scope)
     private class EmailHint(val accountId: String, val session: String, val generation: Long, val email: String)
     private var emailHint by mutableStateOf<EmailHint?>(null)
     private var secondFactorEmail: Pair<String, String?>? = null
@@ -317,6 +320,9 @@ internal class AccountController(private val repository: PortalRepository, priva
                 if (operation != checkOperation) return@run
                 restorationPending = false
                 if (saved != null) { acceptAuthenticated(saved); loadResource() }
+                // Session gone (e.g. foreground revalidation found nothing
+                // saved): no notification count/list may outlive it.
+                else notifications.clear()
             } finally {
                 if (operation == checkOperation) {
                     if (!authenticated) { commerceSessionIdentity = null; clearAccountUsage() }
@@ -467,8 +473,9 @@ internal class AccountController(private val repository: PortalRepository, priva
         val binding = sessionBinding(value.token)
         if (commerceSessionIdentity == null || acceptedAccountId != value.accountId || acceptedSessionBinding != binding)
             commerceSessionIdentity = CommerceSessionIdentity()
-        if (acceptedAccountId != value.accountId || acceptedSessionBinding != binding)
-            referralGenerationGuard = ReferralGenerationGuard()
+        if (acceptedAccountId != value.accountId || acceptedSessionBinding != binding) {
+            referralGenerationGuard = ReferralGenerationGuard(); notifications.clear()
+        }
         pendingRemember?.takeIf { rememberAccount }?.let { identifier -> scope.launch(rememberedIo) { rememberedAccounts.put(identifier) } }
         pendingRemember = null
         val email = submittedEmail ?: emailHint?.takeIf { it.accountId == value.accountId && it.session == binding }?.email
@@ -488,7 +495,7 @@ internal class AccountController(private val repository: PortalRepository, priva
                 clearAccountUsage()
                 nodeSelection.invalidate()
                 account = displayEmail.orEmpty()
-                referralGenerationGuard = ReferralGenerationGuard()
+                referralGenerationGuard = ReferralGenerationGuard(); notifications.clear()
                 commerceSessionIdentity = null
                 authenticated = false; security = null; resource = null; nodes = localSubscription.nodes; importStatus = null; importRejection = null; deliveryReceived = false
                 emailHint = null; secondFactorEmail = null
@@ -555,7 +562,8 @@ internal class AccountController(private val repository: PortalRepository, priva
     suspend fun commerceSessionBinding() = repository.commerceSessionBinding()
     suspend fun commerceAccountBinding() = repository.commerceAccountBinding()
     internal suspend fun referral(path: String, body: String? = null, expectedSession: String? = null) = repository.referral(path, body, expectedSession)
-    fun commerceSessionExpired() { accountLoad.cancel(); clearAccountUsage(); nodeSelection.invalidate(); expiryTask?.cancel(); account = displayEmail.orEmpty(); commerceSessionIdentity = null; authenticated = false; security = null; referralGenerationGuard = ReferralGenerationGuard(); emailHint = null; secondFactorEmail = null; resource = null; nodes = localSubscription.nodes; importStatus = null; importRejection = null; deliveryReceived = false; error = "登录已到期，请重新登录" }
+    internal suspend fun notificationsRequest(path: String, body: String? = null, expectedSession: String? = null) = repository.notifications(path, body, expectedSession)
+    fun commerceSessionExpired() { accountLoad.cancel(); clearAccountUsage(); nodeSelection.invalidate(); expiryTask?.cancel(); account = displayEmail.orEmpty(); commerceSessionIdentity = null; authenticated = false; security = null; referralGenerationGuard = ReferralGenerationGuard(); notifications.clear(); emailHint = null; secondFactorEmail = null; resource = null; nodes = localSubscription.nodes; importStatus = null; importRejection = null; deliveryReceived = false; error = "登录已到期，请重新登录" }
 
     private suspend fun loadResource(onAcceptedOverview: (BoundAccountOverview) -> Unit = {}) {
         val expectedUsage = usageAuthentication
@@ -614,7 +622,7 @@ internal class AccountController(private val repository: PortalRepository, priva
         if (clearAccountSubscription) localSubscription = LocalSubscriptionSnapshot(LocalSubscriptionStatus.STORAGE_ERROR,
             sourceKind = ManualSourceKind.None)
         purchaseReturnRef = null; acceptedAccountId = null; acceptedSessionBinding = null; emailHint = null; secondFactorEmail = null
-        referralGenerationGuard = ReferralGenerationGuard()
+        referralGenerationGuard = ReferralGenerationGuard(); notifications.clear()
         password = ""; answer = ""; code = ""; factorReference = null; challenge = null
         pendingRemember = null
         authenticated = false; security = null; resource = null; nodes = localSubscription.nodes; importStatus = null; importRejection = null; deliveryReceived = false
@@ -647,7 +655,7 @@ internal class AccountController(private val repository: PortalRepository, priva
                 if (current != operation) return@launch
                 if (failure.reason == PortalFailure.Reason.SESSION_EXPIRED) {
                     account = if (authenticated) displayEmail.orEmpty() else ""
-                    referralGenerationGuard = ReferralGenerationGuard()
+                    referralGenerationGuard = ReferralGenerationGuard(); notifications.clear()
                 }
                 if (failure.reason in setOf(PortalFailure.Reason.SESSION_EXPIRED, PortalFailure.Reason.LOGIN_FAILED, PortalFailure.Reason.STORAGE) || !authenticated) {
                     emailHint = null; secondFactorEmail = null

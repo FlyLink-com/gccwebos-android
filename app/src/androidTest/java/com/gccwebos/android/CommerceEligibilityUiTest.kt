@@ -68,7 +68,10 @@ class CommerceEligibilityUiTest {
                     val reply = resourceReply
                     withContext(NonCancellable) { reply.await().also { resourceResponses++ } }
                 }
-                else -> throw AssertionError("Unexpected non-commerce fixture path: $path")
+                // Notification unread refresh rides along with login; answer it empty.
+                else -> if (path.startsWith("/api/portal/notifications"))
+                    WireResponse(200, """{"unreadCount":0,"notifications":[],"nextCursor":null}""")
+                else throw AssertionError("Unexpected non-commerce fixture path: $path")
             }
             override suspend fun commerce(path: String, body: String?, session: Secret, key: String?): WireResponse {
                 assertNull("Automatic commerce must be read-only", body)

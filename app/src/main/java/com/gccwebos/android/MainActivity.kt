@@ -10,6 +10,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.activity.compose.LocalActivity
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -44,6 +45,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
@@ -327,6 +329,23 @@ internal fun AppShell(accountOverride: AccountController? = null, autoLoadCommer
     val navMotion = rememberUiMotionEnabled()
     val selected = Destination.entries.firstOrNull { it.name == selectedName } ?: Destination.Connect
     val catalogDock = remember { CatalogDockState() }
+    // Notification unread count: cold-start restore, foreground revalidation
+    // and every bottom-bar switch refresh it; failures stay silent.
+    LaunchedEffect(account, account.authenticated, account.authSessionGeneration, account.restoring,
+        account.foregroundCheckPending, selectedName, navigationRequest, autoRefreshPages) {
+        if (autoRefreshPages && account.authenticated && !account.restoring && !account.foregroundCheckPending)
+            account.notifications.refreshUnread()
+    }
+    // Foreground-only 60s poll (wallet repeatOnLifecycle precedent); no push, no WorkManager.
+    LaunchedEffect(account, lifecycle, autoRefreshPages) {
+        if (autoRefreshPages) lifecycle?.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(60_000)
+                if (account.authenticated && !account.restoring && !account.foregroundCheckPending)
+                    account.notifications.refreshUnread()
+            }
+        }
+    }
     val catalogDisplayCache = remember(account, account.commerceSessionIdentity) {
         com.gccwebos.android.commerce.CatalogDisplayCache(account.commerceSessionIdentity)
     }
@@ -386,9 +405,16 @@ internal fun AppShell(accountOverride: AccountController? = null, autoLoadCommer
                                     val title = stringResource(destination.title)
                                     val chosen = destination == selected
                                     val press = rememberPressFeedback()
+                                    val profileUnread = if (destination == Destination.Profile && account.authenticated)
+                                        account.notifications.unreadCount else 0
+                                    val profileDescription = if (profileUnread > 0)
+                                        stringResource(R.string.notifications_tab_unread, title, profileUnread) else null
                                     Column(Modifier.weight(1f).heightIn(min = 48.dp)
                                         .pressFeedback(press)
                                         .clip(RoundedCornerShape(16.dp))
+                                        .semantics(mergeDescendants = profileUnread > 0) {
+                                            profileDescription?.let { contentDescription = it }
+                                        }
                                         .testTag("nav-${destination.name}")
                                         .selectable(selected = chosen, interactionSource = press.interactionSource,
                                             indication = androidx.compose.material3.ripple(), onClick = {
@@ -403,8 +429,15 @@ internal fun AppShell(accountOverride: AccountController? = null, autoLoadCommer
                                         verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         val tint by animateColorAsState(if (chosen) Brand.Cyan else Brand.Muted,
                                             tween(uiMotionMillis(navMotion, UiMotionSpec.TabMillis)), label = "nav-tint")
-                                        Icon(painterResource(destination.icon), contentDescription = null,
-                                            tint = tint, modifier = Modifier.size(20.dp))
+                                        Box(contentAlignment = Alignment.TopEnd) {
+                                            Icon(painterResource(destination.icon), contentDescription = null,
+                                                tint = tint, modifier = Modifier.size(20.dp)
+                                                    .then(if (destination == Destination.Profile)
+                                                        Modifier.padding(top = 2.dp, end = 6.dp) else Modifier))
+                                            com.gccwebos.android.notifications.UnreadBadge(
+                                                profileUnread, "nav-profile-badge",
+                                                Modifier.align(Alignment.TopEnd))
+                                        }
                                         Text(title, color = tint,
                                             style = MaterialTheme.typography.labelMedium, fontSize = 11.sp, textAlign = TextAlign.Center)
                                     }

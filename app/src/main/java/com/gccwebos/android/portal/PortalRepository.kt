@@ -440,6 +440,19 @@ class PortalRepository(private val transport: PortalTransport, private val store
             response
         }
     }
+    /** Notifications cannot broaden the commerce paths or operate on a replaced native session. */
+    internal suspend fun notifications(path: String, body: String? = null, expectedSession: String? = null): WireResponse = mutex.withLock {
+        guarded {
+            require(com.gccwebos.android.notifications.NotificationJson.validRequest(path, body))
+            val epoch = generation.get(); val active = activeSession()
+            require(active.token.value.isNotBlank() && active.token.value.length <= 8192 && active.token.value.none { it.isISOControl() })
+            if (expectedSession != null && expectedSession != sessionBinding(active.token)) throw CancellationException("Notification session changed")
+            val response = transport.notifications(path, body, active.token)
+            currentCoroutineContext().ensureActive(); checkGeneration(epoch); activeSession()
+            if (response.status == 401) expectCurrent(response, emptySet(), epoch)
+            response
+        }
+    }
     suspend fun commerceSessionBinding(): String = mutex.withLock { sessionBinding(activeSession().token) }
     suspend fun commerceAccountBinding(): String = mutex.withLock {
         // Stable account-scoped recovery survives reauthentication without saving account PII or tokens.

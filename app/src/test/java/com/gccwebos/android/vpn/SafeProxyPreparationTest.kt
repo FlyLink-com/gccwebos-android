@@ -192,6 +192,41 @@ class SafeProxyPreparationTest {
         assertFalse(error.toString().contains(marker))
     }
 
+    @Test fun loopbackAdPlaceholderNeverRejectsOrJoinsSelectableNodes() {
+        // Production ad slot shape (2026-12-28 OPPO outage): vless on
+        // 127.0.0.1 with tls:false used to reject the whole subscription.
+        val ad = """
+            proxies:
+              - name: "flinkvpn.com synthetic ad slot"
+                type: vless
+                server: "127.0.0.1"
+                port: 443
+                uuid: 00000000-0000-4000-8000-000000000000
+                udp: false
+                tls: false
+                network: "tcp"
+        """.trimIndent()
+        val bytes = mixed(ad, vless).toByteArray()
+        val nodes = SafeProxyConfig.validateForPreparation(bytes)
+        assertEquals(2, nodes.size)
+        assertTrue(nodes[0].info)
+        assertFalse(nodes[1].info)
+        assertTrue(nodes[1].supported)
+        // Real node stays selectable/projectable; the placeholder never is,
+        // even in its tls:true form, and is never a probe target.
+        assertEquals("edge.fixture.invalid", SafeProxyConfig.selectedEndpoint(bytes, 1))
+        rejected { SafeProxyConfig.selectedEndpoint(bytes, 0) }
+        rejected { SafeProxyConfig.project(bytes, 0) }
+        val tlsAd = mixed(ad.replace("tls: false", "tls: true"), vless).toByteArray()
+        rejected { SafeProxyConfig.project(tlsAd, 0) }
+        assertEquals(listOf(1), SafeProxyConfig.probeEndpoints(bytes).map { it.index })
+        // A placeholder alone is not a usable subscription.
+        rejected { SafeProxyConfig.validateForPreparation(ad.toByteArray()) }
+        // A genuinely broken remote node still rejects the whole list.
+        val brokenRemote = mixed(ad, vless.replace("tls: true", "tls: false")).toByteArray()
+        rejected { SafeProxyConfig.validateForPreparation(brokenRemote) }
+    }
+
     private fun mixed(first: String, second: String) = first + "\n" + second.substringAfter("proxies:\n")
     private fun endpoint(value: String) = hy2.replace("edge.fixture.invalid", JSONObject.quote(value))
     private fun rejectedEverywhere(input: String, index: Int) {

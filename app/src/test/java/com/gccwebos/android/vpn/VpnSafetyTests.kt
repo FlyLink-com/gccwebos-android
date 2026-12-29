@@ -8,7 +8,7 @@ private val fixture = """
 proxies:
   - name: local lab
     type: ss
-    server: 127.0.0.1
+    server: 192.0.2.10
     port: 18388
     cipher: aes-128-gcm
     password: lab-only-password
@@ -34,7 +34,7 @@ class SafeProxyConfigTest {
         for (type in listOf("direct", "http", "socks5", "vmess", "trojan", "hysteria2")) invalid(fixture.replace("type: ss", "type: $type"))
     }
     @Test fun endpointsAreStrictLiteralsAndNeverUrls() {
-        for (host in listOf("evil.example", "https://evil.example", "127.000.0.1", "256.1.1.1", "127.1", "::1", "1.1.1.1/path")) invalid(fixture.replace("127.0.0.1", host))
+        for (host in listOf("evil.example", "https://evil.example", "127.000.0.1", "256.1.1.1", "127.1", "::1", "1.1.1.1/path")) invalid(fixture.replace("192.0.2.10", host))
     }
     @Test fun duplicateKeysAliasesTagsMultidocumentAndDepthRejected() {
         invalid(fixture + "\nproxies: []")

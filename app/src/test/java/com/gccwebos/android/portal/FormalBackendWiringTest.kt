@@ -5,6 +5,9 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.math.BigInteger
 import java.time.Instant
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
 
 /** Formal backend wiring: Cognito SRP vector + read/write route mapping. */
 class FormalBackendWiringTest {
@@ -190,5 +193,116 @@ class FormalBackendWiringTest {
         assertThrows(IllegalArgumentException::class.java) {
             policy.subscription("https://sub.example.com/sub/a/abc.yaml")
         }
+    }
+
+    private fun overviewEntitlements(traffic: Long = 53687091200L, plan: String = "yearly"): String {
+        val from = Instant.now().minusSeconds(40L * 86400)
+        val until = Instant.now().plusSeconds(325L * 86400)
+        return """{"entitlements":[{"id":"ent1","plan":"$plan","status":"active",
+          "validFrom":"$from","validUntil":"$until","trafficLimitBytes":$traffic}]}"""
+    }
+
+    private fun overviewUsage(adapted: String) =
+        JSONObject(adapted).getJSONObject("resource").getJSONObject("usage")
+
+    @Test fun overviewUsageRowFillsUsedAndRemaining() {
+        val adapted = FormalBackend.adaptReadBody("/api/portal/resources/current/overview",
+            overviewEntitlements(),
+            """{"usage":[{"entitlementId":"ent1","uploadBytes":1024,"downloadBytes":2048,
+              "totalBytes":3072,"lastObservedAt":"2026-12-09T12:54:32.000Z",
+              "cycleUnknown":false,"legacyHistoryBytes":0}],"quotas":[]}""")
+        val usage = overviewUsage(adapted)
+        assertEquals(3072L, usage.getLong("usedBytes"))
+        assertEquals(53687091200L - 3072L, usage.getLong("remainingBytes"))
+        assertEquals("measured", usage.getString("collectionStatus"))
+        assertEquals("2026-12-09T12:54:32.000Z", usage.getString("updatedAt"))
+        // Cycle row is this cycle's bounds, not the whole yearly term.
+        val cycleStart = Instant.parse(usage.getString("cycleStartedAt"))
+        val cycleEnd = Instant.parse(usage.getString("cycleEndsAt"))
+        assertTrue(cycleStart.isBefore(Instant.now()) && cycleEnd.isAfter(Instant.now()))
+        assertTrue(cycleEnd.epochSecond - cycleStart.epochSecond in 27L * 86400..32L * 86400)
+        val resource = PortalJson.resource(adapted) as Resource.Available
+        assertEquals(3072L, resource.usage.usedBytes)
+        // Overuse clamps remaining at zero, never negative.
+        val over = overviewUsage(FormalBackend.adaptReadBody(
+            "/api/portal/resources/current/overview", overviewEntitlements(traffic = 1000),
+            """{"usage":[{"entitlementId":"ent1","totalBytes":5000,
+              "lastObservedAt":"2026-12-09T12:54:32.000Z"}]}"""))
+        assertEquals(0L, over.getLong("remainingBytes"))
+    }
+
+    @Test fun overviewUsageDegradesToPendingWithoutFailing() {
+        val pendingBodies = listOf<String?>(
+            null, // usage fetch failed in transport
+            """{"usage":[],"quotas":[]}""", // no row yet
+            """{"usage":[{"entitlementId":"other","totalBytes":3072,
+              "lastObservedAt":"2026-12-09T12:54:32.000Z"}]}""", // row for another entitlement
+            """{"usage":[{"entitlementId":"ent1","totalBytes":0,"lastObservedAt":null,
+              "cycleUnknown":true,"legacyHistoryBytes":999}]}""", // legacy cycle unknown
+            """{"usage":[{"entitlementId":"ent1","totalBytes":3072,
+              "lastObservedAt":null}]}""", // measured bytes but no sample time
+            "not json",
+        )
+        for (usageBody in pendingBodies) {
+            val adapted = FormalBackend.adaptReadBody(
+                "/api/portal/resources/current/overview", overviewEntitlements(), usageBody)
+            val usage = overviewUsage(adapted)
+            assertEquals("pending", usage.getString("collectionStatus"))
+            assertTrue(usage.isNull("usedBytes") && usage.isNull("remainingBytes")
+                && usage.isNull("updatedAt"))
+            assertTrue(PortalJson.resource(adapted) is Resource.Available)
+        }
+    }
+
+    @Test fun overviewUsageMeasuredZeroAndUnlimited() {
+        val zero = overviewUsage(FormalBackend.adaptReadBody(
+            "/api/portal/resources/current/overview", overviewEntitlements(),
+            """{"usage":[{"entitlementId":"ent1","totalBytes":0,
+              "lastObservedAt":"2026-12-09T12:54:32.000Z","cycleUnknown":false}]}"""))
+        assertEquals("measured_zero", zero.getString("collectionStatus"))
+        assertEquals(0L, zero.getLong("usedBytes"))
+        assertEquals(53687091200L, zero.getLong("remainingBytes"))
+        // trafficLimitBytes 0 is unlimited: used shows, remaining is null.
+        val unlimited = FormalBackend.adaptReadBody("/api/portal/resources/current/overview",
+            overviewEntitlements(traffic = 0),
+            """{"usage":[{"entitlementId":"ent1","totalBytes":3072,
+              "lastObservedAt":"2026-12-09T12:54:32.000Z"}]}""")
+        val usage = overviewUsage(unlimited)
+        assertEquals("measured", usage.getString("collectionStatus"))
+        assertEquals(3072L, usage.getLong("usedBytes"))
+        assertTrue(usage.isNull("remainingBytes"))
+        assertTrue(PortalJson.resource(unlimited) is Resource.Available)
+    }
+
+    @Test fun fetchOverviewRunsInParallelAndUsageFailureStaysPending() = runTest {
+        val entitlementsStarted = CompletableDeferred<Unit>()
+        val usageStarted = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val pending = async {
+            fetchOverview(
+                fetchEntitlements = {
+                    entitlementsStarted.complete(Unit); release.await()
+                    WireResponse(200, overviewEntitlements())
+                },
+                fetchUsage = {
+                    usageStarted.complete(Unit); release.await()
+                    throw PortalFailure(PortalFailure.Reason.NETWORK)
+                })
+        }
+        // Both fetches are in flight before either completes: parallel.
+        entitlementsStarted.await(); usageStarted.await()
+        release.complete(Unit)
+        val response = pending.await()
+        assertEquals(200, response.status)
+        assertEquals("pending", overviewUsage(response.body).getString("collectionStatus"))
+        // Non-200 usage also degrades; entitlements failure passes through.
+        val usage503 = fetchOverview(
+            fetchEntitlements = { WireResponse(200, overviewEntitlements()) },
+            fetchUsage = { WireResponse(503, "") })
+        assertEquals("pending", overviewUsage(usage503.body).getString("collectionStatus"))
+        val entitlements503 = fetchOverview(
+            fetchEntitlements = { WireResponse(503, "down") },
+            fetchUsage = { WireResponse(200, """{"usage":[]}""") })
+        assertEquals(503, entitlements503.status)
     }
 }

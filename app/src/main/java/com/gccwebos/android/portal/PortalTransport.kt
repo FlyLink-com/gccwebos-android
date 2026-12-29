@@ -1,6 +1,9 @@
 package com.gccwebos.android.portal
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
@@ -24,6 +27,30 @@ interface PortalTransport {
         return request(path, body, session)
     }
 }
+/**
+ * Entitlements + usage in parallel for the account overview. The
+ * entitlements response decides success; usage is advisory, so a
+ * transport failure or non-200 there only means "pending" usage.
+ */
+internal suspend fun fetchOverview(
+    fetchEntitlements: suspend () -> WireResponse,
+    fetchUsage: suspend () -> WireResponse,
+): WireResponse = coroutineScope {
+    val entitlements = async { fetchEntitlements() }
+    val usage = async {
+        try { fetchUsage().takeIf { it.status == 200 }?.body }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+    }
+    val response = entitlements.await()
+    if (response.status != 200) {
+        usage.cancel()
+        return@coroutineScope response
+    }
+    WireResponse(200, FormalBackend.adaptReadBody(
+        "/api/portal/resources/current/overview", response.body, usage.await()))
+}
+
 /** Audited referral requests only, translated to the formal read/write routes with a Bearer token. */
 internal fun portalReferralRequest(policy: OriginPolicy, path: String, body: String?, accessToken: Secret): Request {
     require(ReferralJson.validRequest(path, body))
@@ -106,6 +133,12 @@ internal class HttpsPortalTransport(
             // Commerce model is config-derived, not on the formal read
             // surface; legacy is the read-only degradation (web parity).
             if (path == "/api/portal/commerce/model") return WireResponse(200, "{\"commerceModel\":\"legacy\"}")
+            // Overview needs entitlements + current-cycle usage; fetch
+            // both in parallel (web parity). Usage failure degrades to
+            // the pending card inside fetchOverview, never the overview.
+            if (path == "/api/portal/resources/current/overview") return fetchOverview(
+                fetchEntitlements = { executeFormal("/api/read/v1/me/entitlements", null, session, null, limit) },
+                fetchUsage = { executeFormal("/api/read/v1/me/usage", null, session, null, limit) })
             val mapped = FormalBackend.mapRead(path) ?: return unavailable()
             val response = executeFormal(mapped, null, session, null, limit)
             return if (response.status == 200) WireResponse(200, FormalBackend.adaptReadBody(path, response.body))

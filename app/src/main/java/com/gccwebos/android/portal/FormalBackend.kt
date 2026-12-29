@@ -198,7 +198,7 @@ internal object FormalBackend {
     }
 
     /** Adapt only where the formal projection is lossless for the app contract. */
-    fun adaptReadBody(legacyPath: String, body: String): String {
+    fun adaptReadBody(legacyPath: String, body: String, usageBody: String? = null): String {
         val base = legacyPath.substringBefore('?')
         val record = try { JSONObject(body) } catch (_: Exception) { return body }
         return when (base) {
@@ -206,7 +206,7 @@ internal object FormalBackend {
             "/api/portal/coins/recharge/offers" -> adaptRechargeOffers(record)
             "/api/portal/coins/wallet/ledger" -> adaptLedger(record)
             "/api/portal/referral/profile" -> adaptReferralProfile(record)
-            "/api/portal/resources/current/overview" -> adaptOverview(record)
+            "/api/portal/resources/current/overview" -> adaptOverview(record, usageBody)
             else -> body
         }
     }
@@ -302,7 +302,15 @@ internal object FormalBackend {
         return JSONObject().put("profile", profile).toString()
     }
 
-    private fun adaptOverview(record: JSONObject): String {
+    /**
+     * Overview = entitlements + current-cycle usage (`/me/usage`, fetched
+     * in parallel by the transport, web parity). Usage is display-only
+     * and advisory: a failed/absent/malformed usage body, no row for the
+     * chosen entitlement, or a `cycleUnknown` row (legacy rollup with no
+     * cycle baseline, so this cycle's bytes are genuinely unknown) all
+     * degrade to the honest "pending" card instead of failing overview.
+     */
+    private fun adaptOverview(record: JSONObject, usageBody: String?): String {
         val entitlements = record.optJSONArray("entitlements")
         if (entitlements == null || entitlements.length() == 0)
             return JSONObject().put("resource", JSONObject().put("state", "none")).toString()
@@ -319,6 +327,8 @@ internal object FormalBackend {
             }
             if (now < from || now >= until) continue
             val traffic = row.optLong("trafficLimitBytes", 0).coerceAtLeast(0)
+            val measured = measuredUsage(usageBody, id)
+            val (cycleStart, cycleEnd) = currentCycle(plan, from, until, now)
             val digest = MessageDigest.getInstance("SHA-256")
                 .digest(id.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
             val resource = JSONObject()
@@ -333,16 +343,80 @@ internal object FormalBackend {
                 .put("resourceRef", "resource_$digest")
                 .put("usage", JSONObject()
                     .put("totalBytes", traffic)
-                    .put("usedBytes", JSONObject.NULL)
-                    .put("remainingBytes", JSONObject.NULL)
-                    .put("collectionStatus", "pending")
-                    .put("updatedAt", JSONObject.NULL)
-                    .put("cycleStartedAt", formatInstant(from))
-                    .put("cycleEndsAt", formatInstant(until)))
+                    // me/usage totalBytes is this cycle's used bytes.
+                    // traffic 0 means unlimited: remaining stays null.
+                    .put("usedBytes", measured?.usedBytes ?: JSONObject.NULL)
+                    .put("remainingBytes", when {
+                        measured == null || traffic == 0L -> JSONObject.NULL
+                        else -> (traffic - measured.usedBytes).coerceAtLeast(0)
+                    })
+                    .put("collectionStatus", when {
+                        measured == null -> "pending"
+                        measured.usedBytes == 0L -> "measured_zero"
+                        else -> "measured"
+                    })
+                    .put("updatedAt", measured?.let { formatInstant(it.updatedAt) } ?: JSONObject.NULL)
+                    // The usage number is this cycle's, so the cycle row
+                    // shows this cycle's bounds, not the whole term.
+                    .put("cycleStartedAt", formatInstant(cycleStart))
+                    .put("cycleEndsAt", formatInstant(cycleEnd)))
             return JSONObject().put("resource", resource).toString()
         }
         val state = if (malformedActive) "reconciliation_required" else "none"
         return JSONObject().put("resource", JSONObject().put("state", state)).toString()
+    }
+
+    private class MeasuredUsage(val usedBytes: Long, val updatedAt: Instant)
+
+    /** The usage row for [entitlementId], only when it is a trustworthy
+     *  current-cycle measurement; anything else is null (pending). */
+    private fun measuredUsage(usageBody: String?, entitlementId: String): MeasuredUsage? {
+        val rows = try { JSONObject(usageBody ?: return null).optJSONArray("usage") }
+            catch (_: Exception) { return null } ?: return null
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            if (row.optString("entitlementId") != entitlementId) continue
+            if (row.has("cycleUnknown") && row.opt("cycleUnknown") !is Boolean) return null
+            if (row.optBoolean("cycleUnknown", false)) return null
+            val used = row.opt("totalBytes") as? Number ?: return null
+            val usedBytes = used.toLong()
+            if (usedBytes !in 0..Usage.MAX_SAFE || usedBytes.toDouble() != used.toDouble()) return null
+            // A measured card must carry its sample time (Usage contract);
+            // without one the honest state is still pending.
+            val updatedAt = parseInstant(row.optString("lastObservedAt")) ?: return null
+            return MeasuredUsage(usedBytes, updatedAt)
+        }
+        return null
+    }
+
+    private val fixed30DayPlans = setOf(
+        "offerv_plan_30d_50gb_monthly_v1", "offerv_plan_30d_100gb_monthly_v1")
+    private val lifetimePlans = setOf(
+        "admin_generated_link",
+        "offerv_pack_100gb_v1", "offerv_pack_200gb_v1", "offerv_pack_500gb_v1")
+
+    /**
+     * Current usage cycle for display, mirroring the backend's
+     * usageCycleForBinding: lifetime packs / admin links run the whole
+     * term, the two fixed plans roll every 30 days, everything else
+     * rolls on the monthly anniversary of validFrom (UTC, day clamped).
+     */
+    private fun currentCycle(plan: String, from: Instant, until: Instant, now: Instant): Pair<Instant, Instant> {
+        if (plan in lifetimePlans) return from to until
+        val effective = if (now >= until) until.minusMillis(1) else now
+        val (start, end) = if (plan in fixed30DayPlans) {
+            val cycleMillis = 30L * 24 * 60 * 60 * 1000
+            val index = maxOf(0L, (effective.toEpochMilli() - from.toEpochMilli()) / cycleMillis)
+            val cycleStart = from.plusMillis(index * cycleMillis)
+            cycleStart to cycleStart.plusMillis(cycleMillis)
+        } else {
+            val anchor = from.atZone(java.time.ZoneOffset.UTC)
+            var index = 0L
+            while (!anchor.plusMonths(index + 1).toInstant().isAfter(effective)) index++
+            anchor.plusMonths(index).toInstant() to anchor.plusMonths(index + 1).toInstant()
+        }
+        val cappedEnd = if (until < end) until else end
+        return if (start < cappedEnd) start to cappedEnd else from to until
     }
 
     private fun parseInstant(value: String): Instant? =

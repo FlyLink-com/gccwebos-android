@@ -83,13 +83,26 @@ object SafeProxyConfig {
     private val uuidPattern = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
     /** Display-only metadata; names/indexes are never stable authorization or connection IDs.
-     * An info entry (for example "剩余流量：…") is a provider notice shaped like a node; it is never selectable. */
+     * An info entry (for example "剩余流量：…") is a provider notice shaped like a node; it is never selectable.
+     * Loopback placeholder slots (ad/info entries on 127.0.0.1) are classified info for the same reason. */
     data class NodeSummary(val index: Int, val name: String, val protocol: String, val supported: Boolean,
         val info: Boolean = false)
     // Conservative: a known notice keyword immediately followed by a colon. Ordinary node names never match.
     private val infoNodeName = Regex("(?:剩余流量|已用流量|总流量|流量|套餐到期|到期时间|过期时间|到期|官网|网址|客服|重置)\\s*[:：]|" +
         "(?i)\\b(?:remaining\\s+traffic|traffic|expire|expiry|expiration|website)\\s*[:：]")
     internal fun isInfoNodeName(name: String): Boolean = infoNodeName.containsMatchIn(name)
+    /** A loopback endpoint can never be a real exit through the tunnel; providers use it for
+     * ad/info placeholder slots (e.g. FlinkVPN ad nodes on 127.0.0.1). Such entries are
+     * display-only like info notices: never selectable, never probed, and their options
+     * (which may not satisfy real-node rules, e.g. vless tls:false) must not reject the
+     * whole subscription. Real remote nodes keep strict whole-list validation. */
+    internal fun isLoopbackPlaceholder(p: Map<*, *>): Boolean {
+        val server = (p["server"] as? String)?.trim()?.lowercase() ?: return false
+        if (server == "localhost" || server == "::1" || server == "[::1]") return true
+        val octets = server.split('.')
+        return octets.size == 4 && octets[0] == "127" &&
+            octets.all { it.matches(Regex("0|[1-9][0-9]{0,2}")) && it.toInt() in 0..255 }
+    }
     /** Complete static validation; a hostname still needs a separately authorized physical-network resolution. */
     fun validateForPreparation(yaml: ByteArray): List<NodeSummary> = classified(RejectionReason.InputSyntax) {
         preparation(yaml).summaries
@@ -166,6 +179,10 @@ object SafeProxyConfig {
             val metadata = summary(index, proxy)
             if (!metadata.info && metadata.protocol in supportedTypes) node(proxy)
         }
+        // A notice/placeholder can never be the selected exit, even if its
+        // options happen to satisfy real-node rules (e.g. tls:true ads).
+        classified(RejectionReason.Selection) {
+            require(!summary(selectedIndex, proxies[selectedIndex]).info) }
         projection(node(proxies[selectedIndex]), routingMode)
     } catch (failure: UnsafeProxyConfiguration) { throw failure }
       catch (_: Exception) { throw UnsafeProxyConfiguration() }
@@ -201,7 +218,8 @@ object SafeProxyConfig {
         }
         val protocol = string(p, "type", RejectionReason.Protocol)
         classified(RejectionReason.Protocol) { require(protocol.matches(Regex("[a-z0-9-]{1,24}"))) }
-        return NodeSummary(index, name, protocol, true, isInfoNodeName(name))
+        return NodeSummary(index, name, protocol, true,
+            isInfoNodeName(name) || isLoopbackPlaceholder(p))
     }
     private fun projection(proxy: JSONObject, routingMode: RoutingMode = RoutingMode.Global): ByteArray =
         JSONObject().put("schemaVersion", SCHEMA_VERSION).put("proxies", JSONArray().put(proxy))

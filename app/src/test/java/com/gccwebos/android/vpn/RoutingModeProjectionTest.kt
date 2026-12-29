@@ -10,7 +10,7 @@ class RoutingModeProjectionTest {
 proxies:
   - name: local lab
     type: ss
-    server: 127.0.0.1
+    server: 192.0.2.10
     port: 18388
     cipher: aes-128-gcm
     password: lab-only-password

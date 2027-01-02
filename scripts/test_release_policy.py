@@ -17,11 +17,11 @@ class ReleasePolicyTests(unittest.TestCase):
         policy.verify_configuration(self.source)
 
     def test_release_cannot_revert_to_previous_or_candidate_version(self):
-        for old, new in [('versionCode = 17', 'versionCode = 12'),
-                         ('versionCode = 17', 'versionCode = 8'),
-                         ('versionName = "0.4.10"', 'versionName = "0.4.5"'),
-                         ('versionName = "0.4.10"', 'versionName = "0.4.1"'),
-                         ('versionName = "0.4.10"', 'versionName = "0.4.10-rc.1"')]:
+        for old, new in [('versionCode = 18', 'versionCode = 12'),
+                         ('versionCode = 18', 'versionCode = 8'),
+                         ('versionName = "0.4.11"', 'versionName = "0.4.5"'),
+                         ('versionName = "0.4.11"', 'versionName = "0.4.1"'),
+                         ('versionName = "0.4.11"', 'versionName = "0.4.11-rc.1"')]:
             with self.subTest(new=new):
                 self.assertIn(old, self.source, "Version mutation must change the current source")
                 with self.assertRaises(AssertionError):

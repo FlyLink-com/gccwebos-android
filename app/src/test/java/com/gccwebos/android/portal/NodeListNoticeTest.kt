@@ -46,7 +46,7 @@ class NodeListNoticeTest {
     }
 
     @Test fun copyUsesTheProductName() {
-        assertTrue(notice(LocalSubscriptionStatus.MISSING, auth = false)!!.message.contains("飞连VPN"))
+        assertTrue(notice(LocalSubscriptionStatus.MISSING, auth = false)!!.message.contains("FlinkVPN"))
         LocalSubscriptionStatus.values().forEach { assertFalse(notice(it)!!.message.contains("GCC")) }
     }
 }

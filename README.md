@@ -1,11 +1,11 @@
 <!--
-  FlinkVPN / 飞连 VPN
+  FlinkVPN
   Public repository landing page.
   Product and release claims are intentionally limited to the evidence linked below.
 -->
 
 <div align="center">
-  <img src="docs/assets/readme-hero.svg" alt="FlinkVPN · 飞连 VPN — Native Android VPN Client" width="100%" />
+  <img src="docs/assets/readme-hero.svg" alt="FlinkVPN — Native Android VPN Client" width="100%" />
 
   <p>
     <a href="https://github.com/FlyLink-com/gccwebos-android"><img src="https://img.shields.io/badge/Repository-Public-2563EB?style=flat-square&logo=github&logoColor=white" alt="Public repository" /></a>
@@ -33,13 +33,13 @@
 
 ## 项目概览
 
-**FlinkVPN（中文品牌：飞连VPN）** 是一个基于 Kotlin 与 Jetpack Compose 构建的 Android 原生客户端工程。仓库包含应用界面、账户与订阅流程、节点管理、配置导入、连接生命周期，以及 Android VPN / TUN / JNI 原生桥接等实现。
+**FlinkVPN** 是一个基于 Kotlin 与 Jetpack Compose 构建的 Android 原生客户端工程。仓库包含应用界面、账户与订阅流程、节点管理、配置导入、连接生命周期，以及 Android VPN / TUN / JNI 原生桥接等实现。
 
 项目以客户端工程和可验证的技术边界为核心。账户、订阅、商品与订单等线上数据由独立服务端提供；本仓库不包含生产节点，也不代表服务端已部署或正式 APK 已发布。
 
 | 项目 | 当前配置 |
 | --- | --- |
-| 产品名称 | FlinkVPN / 飞连VPN |
+| 产品名称 | FlinkVPN |
 | Android applicationId | <code>com.gccwebos.android</code> |
 | <code>versionName</code> / <code>versionCode</code> | <code>0.4.3</code> / <code>10</code> |
 | 开发语言 | Kotlin |
@@ -254,7 +254,7 @@ Mihomo、CMFA 及其他第三方组件的许可证和声明位于 [native/LICENS
 ---
 
 <div align="center">
-  <sub>FlinkVPN · 飞连VPN — Android client engineering repository</sub>
+  <sub>FlinkVPN — Android client engineering repository</sub>
   <br />
-  <sub>Repository slug: <code>gccwebos-android</code> · Product name: <code>FlinkVPN</code> / <code>飞连VPN</code></sub>
+  <sub>Repository slug: <code>gccwebos-android</code> · Product name: <code>FlinkVPN</code></sub>
 </div>

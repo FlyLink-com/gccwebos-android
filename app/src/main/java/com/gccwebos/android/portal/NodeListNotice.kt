@@ -32,7 +32,7 @@ internal fun nodeListNotice(
             else NodeListNotice(false, "该配置没有可用节点", NodeListAction.Retry, "重新加载")
         LocalSubscriptionStatus.MISSING -> when {
             hasCapability -> NodeListNotice(false, "节点尚未加载", NodeListAction.Retry, "重新加载")
-            !authenticated -> NodeListNotice(false, "登录后即可获取飞连VPN节点，或导入自己的配置",
+            !authenticated -> NodeListNotice(false, "登录后即可获取FlinkVPN节点，或导入自己的配置",
                 NodeListAction.Account, "登录")
             canImport -> NodeListNotice(false, "暂无可用配置", NodeListAction.Import, "导入配置")
             else -> NodeListNotice(false, "暂无可用配置，请先订阅套餐", NodeListAction.Account, "查看套餐")

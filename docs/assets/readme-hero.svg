@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1440" height="440" viewBox="0 0 1440 440" role="img" aria-labelledby="title desc">
-  <title id="title">FlinkVPN · 飞连 VPN</title>
+  <title id="title">FlinkVPN</title>
   <desc id="desc">A clean blue-white hero illustration with a connected globe and satellite orbit.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
@@ -63,7 +63,7 @@
   <g transform="translate(112 0)">
     <rect x="0" y="105" width="76" height="5" rx="2.5" fill="#7DB9F2"/>
     <text x="0" y="190" fill="#12345B" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="72" font-weight="750" letter-spacing="-2">FlinkVPN</text>
-    <text x="3" y="242" fill="#245B98" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="30" font-weight="650">飞连 VPN · 原生 Android 客户端</text>
+    <text x="3" y="242" fill="#245B98" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="30" font-weight="650">FlinkVPN · 原生 Android 客户端</text>
     <text x="4" y="292" fill="#52779D" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="18" font-weight="600" letter-spacing="3">NATIVE ANDROID VPN CLIENT</text>
     <g transform="translate(4 340)" fill="#4D7EAE">
       <circle cx="4" cy="0" r="4"/><text x="20" y="6" font-size="15" font-family="Inter, ui-sans-serif, system-ui, sans-serif">KOTLIN</text>

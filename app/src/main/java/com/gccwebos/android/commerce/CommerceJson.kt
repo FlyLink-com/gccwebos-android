@@ -61,12 +61,18 @@ object CommerceJson {
         array(root(body, "offers")["offers"]).map { raw ->
             val base = setOf("offerRef", "quoteVersion", "paidCoinUnits", "amountMinor", "currency", "currencyExponent")
             val fields = objectValue(raw).keys
-            val v1 = fields == base
-            val value = obj(raw, *(if (v1) base else base + "paymentMethods").toTypedArray())
+            // paymentMethods arrived in v2; bonusCoinUnits rides the projection only while the
+            // server bonus switch is on. Each is independently optional; any other extra field
+            // still fails closed (same posture as the optional aggregateUrl / planSwitch keys).
+            val allowed = base +
+                (if ("paymentMethods" in fields) setOf("paymentMethods") else emptySet()) +
+                (if ("bonusCoinUnits" in fields) setOf("bonusCoinUnits") else emptySet())
+            val value = obj(raw, *allowed.toTypedArray())
             RechargeOffer(value.reference("offerRef", rechargeRef), value.units("quoteVersion", positive = true),
                 value.units("paidCoinUnits", positive = true), value.units("amountMinor", positive = true),
                 currency(value["currency"]), exponent(value["currencyExponent"]),
-                if (v1) emptyList() else orderedChoices(value["paymentMethods"], paymentMethods))
+                if ("paymentMethods" in fields) orderedChoices(value["paymentMethods"], paymentMethods) else emptyList(),
+                if ("bonusCoinUnits" in fields) value.units("bonusCoinUnits") else null)
         }
 
     fun rechargeOrder(body: String, expectedRef: String? = null): RechargeOrder =
@@ -306,7 +312,13 @@ object CommerceJson {
     }
 
     private fun rechargeOrderProjection(raw: Any?): RechargeOrder {
-        val value = obj(raw, "orderRef", "offerRef", "quoteVersion", "expectedPaidCoinUnits", "amountMinor", "currency", "currencyExponent", "adapterKey", "paymentMethod", "status", "providerOrderRef", "nextAction", "walletOperationRef", "walletLotRef", "expiresAt", "createdAt", "updatedAt")
+        // expectedBonusCoinUnits is optional: the server pins it into the projection only while
+        // the recharge bonus switch is on (absent otherwise, never null when present). Absent
+        // counts as 0; a present value must be a non-negative safe integer. Any other extra
+        // field still fails closed (same posture as the optional aggregateUrl / planSwitch keys).
+        val fields = objectValue(raw).keys
+        val base = listOf("orderRef", "offerRef", "quoteVersion", "expectedPaidCoinUnits", "amountMinor", "currency", "currencyExponent", "adapterKey", "paymentMethod", "status", "providerOrderRef", "nextAction", "walletOperationRef", "walletLotRef", "expiresAt", "createdAt", "updatedAt")
+        val value = obj(raw, *(base + (if ("expectedBonusCoinUnits" in fields) listOf("expectedBonusCoinUnits") else emptyList())).toTypedArray())
         val adapterKey = value.reference("adapterKey", rechargeRef)
         return RechargeOrder(value.reference("orderRef", rechargeRef), value.reference("offerRef", rechargeRef),
             value.units("quoteVersion", positive = true), value.units("expectedPaidCoinUnits", positive = true),
@@ -314,7 +326,8 @@ object CommerceJson {
             adapterKey, value.choice("paymentMethod", paymentMethods.toSet()), value.choice("status", rechargeStatuses),
             value.nullableReference("providerOrderRef", rechargeRef), redirect(value["nextAction"], adapterKey),
             value.nullableReference("walletOperationRef", rechargeRef), value.nullableReference("walletLotRef", rechargeRef),
-            time(value["expiresAt"]), time(value["createdAt"]), time(value["updatedAt"]))
+            time(value["expiresAt"]), time(value["createdAt"]), time(value["updatedAt"]),
+            if ("expectedBonusCoinUnits" in fields) value.units("expectedBonusCoinUnits") else 0L)
     }
 
     private fun redirect(raw: Any?, adapterKey: String): PaymentRedirect? {

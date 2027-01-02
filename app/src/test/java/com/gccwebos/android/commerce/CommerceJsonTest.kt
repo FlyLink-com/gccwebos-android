@@ -164,6 +164,42 @@ class CommerceJsonTest {
         rejects { CommerceJson.rechargeOffers(fixture.rechargeOffers.replace("\"currency\":\"CNY\"", "\"currency\":\"cny\"")) }
     }
 
+    @Test fun rechargeOrderAcceptsOptionalExpectedBonusCoinUnits() {
+        // Absent key (bonus switch off): parses as 0, shape stays the pre-bonus 17 keys.
+        assertEquals(0L, CommerceJson.rechargeOrder(fixture.rechargeOrder, "recharge_fixture_order").expectedBonusCoinUnits)
+        // Present key (switch on): the pinned snapshot is carried through, explicit 0 included.
+        assertEquals(3L, CommerceJson.rechargeOrder(mutateRecharge { it.put("expectedBonusCoinUnits", 3) }, "recharge_fixture_order").expectedBonusCoinUnits)
+        assertEquals(0L, CommerceJson.rechargeOrder(mutateRecharge { it.put("expectedBonusCoinUnits", 0) }, "recharge_fixture_order").expectedBonusCoinUnits)
+        // The list projection shares this parser and accepts the key the same way.
+        val orderJson = JSONObject(fixture.rechargeOrder).getJSONObject("recharge").getJSONObject("order")
+            .put("expectedBonusCoinUnits", 15)
+        assertEquals(15L, CommerceJson.rechargeOrders("""{"recharges":[$orderJson]}""").single().expectedBonusCoinUnits)
+        // Present but malformed still fails closed.
+        rejects { CommerceJson.rechargeOrder(mutateRecharge { it.put("expectedBonusCoinUnits", -1) }, "recharge_fixture_order") }
+        rejects { CommerceJson.rechargeOrder(mutateRecharge { it.put("expectedBonusCoinUnits", 1.5) }, "recharge_fixture_order") }
+        rejects { CommerceJson.rechargeOrder(mutateRecharge { it.put("expectedBonusCoinUnits", "3") }, "recharge_fixture_order") }
+        rejects { CommerceJson.rechargeOrder(mutateRecharge { it.put("expectedBonusCoinUnits", JSONObject.NULL) }, "recharge_fixture_order") }
+        // Any other extra key still fails closed.
+        rejects { CommerceJson.rechargeOrder(mutateRecharge { it.put("unexpectedKey", 1) }, "recharge_fixture_order") }
+    }
+
+    @Test fun rechargeOffersAcceptOptionalBonusCoinUnits() {
+        // Absent (switch off): stays null, exactly the pre-bonus behaviour.
+        assertNull(CommerceJson.rechargeOffers(fixture.rechargeOffers).single().bonusCoinUnits)
+        val withBonus = changed(fixture.rechargeOffers) { it.getJSONArray("offers").getJSONObject(0).put("bonusCoinUnits", 3) }
+        assertEquals(3L, CommerceJson.rechargeOffers(withBonus).single().bonusCoinUnits)
+        // Independent of paymentMethods: bonus without methods (v1 shape plus bonus) also parses.
+        val bonusNoMethods = changed(withBonus) { it.getJSONArray("offers").getJSONObject(0).remove("paymentMethods") }
+        val parsed = CommerceJson.rechargeOffers(bonusNoMethods).single()
+        assertEquals(3L, parsed.bonusCoinUnits); assertTrue(parsed.paymentMethods.isEmpty())
+        // An explicit 0 (tier without bonus while the switch is on) is a real value, not absence.
+        val zero = changed(fixture.rechargeOffers) { it.getJSONArray("offers").getJSONObject(0).put("bonusCoinUnits", 0) }
+        assertEquals(0L, CommerceJson.rechargeOffers(zero).single().bonusCoinUnits)
+        rejects { CommerceJson.rechargeOffers(changed(fixture.rechargeOffers) { it.getJSONArray("offers").getJSONObject(0).put("bonusCoinUnits", -1) }) }
+        rejects { CommerceJson.rechargeOffers(changed(fixture.rechargeOffers) { it.getJSONArray("offers").getJSONObject(0).put("bonusCoinUnits", 0.5) }) }
+        rejects { CommerceJson.rechargeOffers(changed(fixture.rechargeOffers) { it.getJSONArray("offers").getJSONObject(0).put("bonusCoinUnits", JSONObject.NULL) }) }
+    }
+
     @Test fun rechargeRedirectUsesVerifiedAdapterOriginAndTransientRedactedRepresentation() {
         val order = CommerceJson.rechargeOrder(fixture.rechargeOrder, "recharge_fixture_order")
         assertTrue(order.payableAt(Instant.parse(fixture.instant)))

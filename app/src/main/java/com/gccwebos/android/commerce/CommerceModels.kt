@@ -61,8 +61,9 @@ data class RechargeOffer(
     val currencyExponent: Int,
     val paymentMethods: List<String>,
     /**
-     * UI hook only: the current server projection (v1/v2) has no bonus or promotion fields and
-     * [CommerceJson.rechargeOffers] never sets these. They stay null until a server contract adds them.
+     * Server-pinned bonus for this tier: [CommerceJson.rechargeOffers] sets it when the server
+     * projection carries bonusCoinUnits (only while the recharge bonus switch is on); null when
+     * the key is absent. [promotion] stays null until a server contract adds it.
      */
     val bonusCoinUnits: Long? = null,
     val promotion: RechargePromotion? = null,
@@ -113,6 +114,8 @@ data class RechargeOrder(
     val expiresAt: Instant,
     val createdAt: Instant,
     val updatedAt: Instant,
+    /** Bonus coins the server pinned to this order at creation; 0 when the bonus switch is off (key absent). */
+    val expectedBonusCoinUnits: Long = 0,
 ) {
     val awaitingUpdate: Boolean get() = status !in setOf("credited", "failed_no_charge", "expired", "reconciliation_required")
     val terminal: Boolean get() = status in setOf("credited", "failed_no_charge", "expired")

@@ -11,7 +11,6 @@ class Session(val token: Secret, val accountId: String, val expiresAt: Instant,
         elapsed >= receivedElapsed && elapsed - receivedElapsed < lifetimeMillis
     override fun toString() = "Session([REDACTED])"
 }
-data class HumanChallenge(val reference: String, val prompt: String, val expiresElapsed: Long = Long.MAX_VALUE)
 sealed interface LoginResult {
     class Authenticated(val session: Session) : LoginResult
     class TotpRequired(val reference: String) : LoginResult
@@ -49,7 +48,8 @@ class DeliveryRecord(val accountId: String, val sessionBinding: String, val reso
 class PortalFailure(val reason: Reason, val recoveryCause: RecoveryCause? = null) : Exception(reason.name) {
     /** No account, resource, session or delivery material is included in this UI-safe cause. */
     enum class RecoveryCause { RESOURCE_CHANGED, SESSION_PENDING, MODEL_CHANGED, JOURNAL_CONFLICT }
-    enum class Reason { NETWORK, PROTOCOL, LOGIN_FAILED, SESSION_EXPIRED, RECONCILIATION,
+    enum class Reason { NETWORK, PROTOCOL, LOGIN_FAILED, INVALID_CREDENTIALS, PASSWORD_CHANGE_REQUIRED,
+        SESSION_EXPIRED, RECONCILIATION,
         UNAVAILABLE, RATE_LIMITED, STORAGE, RECOVERY_REQUIRED, SUBSCRIPTION_UNAVAILABLE, SUBSCRIPTION_REVOKED, SUBSCRIPTION_EXPIRED }
 }
 

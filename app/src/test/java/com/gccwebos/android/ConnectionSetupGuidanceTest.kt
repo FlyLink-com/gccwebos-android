@@ -397,8 +397,6 @@ class ConnectionSetupGuidanceTest {
         val account = AccountController(repo, scope)
         fun login() {
             account.account = "setup.fixture@example.invalid"; account.password = "synthetic-only"
-            account.answer = "synthetic-answer"
-            account.challenge = HumanChallenge("fixture_not_a_server_challenge", "synthetic question, no solver")
             account.login()
         }
     }

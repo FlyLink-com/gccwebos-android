@@ -34,25 +34,21 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CompletableDeferred
-import org.json.JSONObject
 import org.junit.Rule
 import org.junit.Test
 
 /** Offline native UI smoke tests. No login, production requests or VPN permissions. */
 class BrandUiTest {
     @get:Rule val compose = createComposeRule()
-    private companion object {
-        const val INITIAL_PROMPT = "离线题目 A：2 + 3 = ?"
-        const val REFRESHED_PROMPT = "离线题目 B：8 − 1 = ?"
-    }
-    /** Only this contract-shaped in-memory challenge is allowed; every other request fails closed. */
-    private class OfflineLoginChallengeFixture(private val holdRefresh: Boolean = false) {
+    /**
+     * Signed-out fixture whose transport refuses every request: formal
+     * Cognito login issues no question request when the form opens, and
+     * these display tests must not reach any route at all.
+     */
+    private class OfflineLoginChallengeFixture {
         val requests = AtomicInteger()
         val elapsed = AtomicLong()
-        var nextFailure: PortalFailure.Reason? = null
         val unexpectedRequests = CopyOnWriteArrayList<String>()
-        val refreshRelease = CompletableDeferred<Unit>()
         lateinit var registration: RegistrationController
             private set
         fun registration(scope: CoroutineScope, account: AccountController): RegistrationController {
@@ -78,24 +74,9 @@ class BrandUiTest {
             }
             val wire = object : PortalTransport {
                 override suspend fun request(path: String, body: String?, session: Secret?): WireResponse {
-                    if (path != "/api/portal/human-challenges") {
-                        unexpectedRequests += path
-                        error("Offline login fixture refuses authentication, email, commerce and every other route")
-                    }
-                    assertNull(session)
-                    val submitted = JSONObject(requireNotNull(body))
-                    assertEquals(setOf("scope"), submitted.keys().asSequence().toSet())
-                    assertEquals("portal_login", submitted.getString("scope"))
-                    val number = requests.incrementAndGet()
-                    if (holdRefresh && number > 1) refreshRelease.await()
-                    nextFailure?.let { reason ->
-                        nextFailure = null
-                        throw PortalFailure(reason)
-                    }
-                    val challenge = JSONObject().put("challengeRef", "human_fixture_$number")
-                        .put("type", "math").put("prompt", if (number == 1) INITIAL_PROMPT else REFRESHED_PROMPT)
-                        .put("expiresInSeconds", 180)
-                    return WireResponse(201, JSONObject().put("challenge", challenge).toString())
+                    requests.incrementAndGet()
+                    unexpectedRequests += path
+                    error("Offline login fixture refuses authentication, email, commerce and every other route")
                 }
             }
             return AccountController(PortalRepository(wire, store,

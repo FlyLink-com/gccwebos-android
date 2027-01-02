@@ -37,7 +37,6 @@ class AccountLoginAttemptTest {
             val wire = PasswordWire()
             val state = AccountController(passwordRepository(wire), this).apply {
                 account = "fixture@example.invalid"; this.password = password
-                answer = "3"; challenge = HumanChallenge("password-question", "1 + 2")
             }
             state.login(); runCurrent()
             assertTrue(wire.requests.isEmpty())
@@ -51,7 +50,6 @@ class AccountLoginAttemptTest {
             val wire = PasswordWire()
             val state = AccountController(passwordRepository(wire), this).apply {
                 account = "fixture@example.invalid"; this.password = password
-                answer = "3"; challenge = HumanChallenge("password-question", "1 + 2")
             }
             state.login(); runCurrent()
             assertEquals(1, wire.requests.size)
@@ -65,14 +63,13 @@ class AccountLoginAttemptTest {
             val wire = PasswordWire()
             val state = AccountController(passwordRepository(wire), this).apply {
                 account = "fixture@example.invalid"; this.password = password
-                answer = "3"; challenge = HumanChallenge("password-question", "1 + 2")
             }
             state.login(); runCurrent()
             assertEquals(1, wire.requests.size)
             val body = wire.requests.single()
             assertEquals(password, body.getString("password"))
             assertEquals(password.length, body.getString("password").length)
-            assertEquals(setOf("accountId", "password", "rememberMe", "humanVerification"), body.keys().asSequence().toSet())
+            assertEquals(setOf("accountId", "password", "rememberMe"), body.keys().asSequence().toSet())
             assertEquals("fixture@example.invalid", body.getString("accountId"))
             assertFalse(body.getBoolean("rememberMe")); assertFalse(state.authenticated)
         }
@@ -87,8 +84,7 @@ class AccountLoginAttemptTest {
         for ((password, expected) in examples) {
             val wire = PasswordWire()
             try {
-                passwordRepository(wire).login("fixture@example.invalid", password,
-                    HumanChallenge("password-question", "1 + 2"), "3")
+                passwordRepository(wire).login("fixture@example.invalid", password)
                 fail("The offline transport always rejects authentication")
             } catch (failure: PortalFailure) {
                 assertEquals(PortalFailure.Reason.LOGIN_FAILED, failure.reason)
@@ -112,84 +108,46 @@ class AccountLoginAttemptTest {
         val state = AccountController(PortalRepository(wire, EmptyDeliveryStore(), policy, { 0L }, { now }), this)
         state.account = "fixture@example.invalid"
         state.password = "offline-password"
-        state.answer = "3"
-        state.challenge = HumanChallenge("first-question", "1 + 2")
         state.login()
         assertTrue(state.busy)
-        assertNull(state.challenge)
         assertEquals("", state.password)
-        assertEquals("", state.answer)
         runCurrent()
         assertEquals(1, calls)
         state.password = "next-offline-password"
-        state.answer = "4"
         state.login()
         assertEquals("next-offline-password", state.password)
-        assertEquals("4", state.answer)
         assertEquals(1, calls)
         release.complete(Unit)
         runCurrent()
         assertFalse(state.busy)
         assertFalse(state.authenticated)
-        assertNull(state.challenge)
     }
 
-    @Test fun failedAttemptCanRetryWithoutFreshQuestionOrAutomaticReplay() = runTest {
+    @Test fun failedAttemptCanRetryWithoutAutomaticReplay() = runTest {
         for (reason in listOf(PortalFailure.Reason.LOGIN_FAILED, PortalFailure.Reason.NETWORK,
             PortalFailure.Reason.RATE_LIMITED, PortalFailure.Reason.PROTOCOL, PortalFailure.Reason.UNAVAILABLE)) {
             val paths = mutableListOf<String>()
             val wire = object : PortalTransport {
                 override suspend fun request(path: String, body: String?, session: Secret?): WireResponse {
                     paths += path
-                    if (path == "/api/portal/password/session") throw PortalFailure(reason)
-                    assertEquals("/api/portal/human-challenges", path)
-                    return WireResponse(201, """{"challenge":{"challengeRef":"fresh-question","type":"math","prompt":"2 + 2","expiresInSeconds":60}}""")
+                    assertEquals("/api/portal/password/session", path)
+                    throw PortalFailure(reason)
                 }
             }
             val state = AccountController(PortalRepository(wire, EmptyDeliveryStore(), policy, { 0L }, { now }), this)
             state.account = "fixture@example.invalid"
             state.password = "offline-password"
-            state.answer = "3"
-            state.challenge = HumanChallenge("first-question", "1 + 2")
             state.login()
             runCurrent()
             assertEquals(listOf("/api/portal/password/session"), paths)
             assertFalse(state.busy)
             assertFalse(state.authenticated)
-            assertNull(state.challenge)
             assertNotNull(state.error)
-            // Formal login needs no fresh question: an explicit retry
-            // submits directly, with no automatic replay in between.
+            // An explicit retry submits directly, with no automatic replay in between.
             state.password = "next-offline-password"
             state.login()
             runCurrent()
             assertEquals(listOf("/api/portal/password/session", "/api/portal/password/session"), paths)
         }
-    }
-
-    @Test fun cancelledQuestionCannotPublishLateUncooperativeResponse() = runTest {
-        var requests = 0
-        val release = CompletableDeferred<Unit>()
-        val wire = object : PortalTransport {
-            override suspend fun request(path: String, body: String?, session: Secret?): WireResponse {
-                assertEquals("/api/portal/human-challenges", path)
-                requests++
-                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { release.await() }
-                return WireResponse(201, """{"challenge":{"challengeRef":"late-question","type":"math","prompt":"1 + 2","expiresInSeconds":60}}""")
-            }
-        }
-        val state = AccountController(PortalRepository(wire, EmptyDeliveryStore(), policy, { 0L }, { now }), this)
-        state.challenge()
-        runCurrent()
-        assertEquals(1, requests)
-        state.cancelAuthentication()
-        assertNull(state.challenge)
-        release.complete(Unit)
-        runCurrent()
-        assertEquals(1, requests)
-        assertNull(state.challenge)
-        assertFalse(state.authenticated)
-        assertFalse(state.busy)
-        assertFalse(state.clearing)
     }
 }

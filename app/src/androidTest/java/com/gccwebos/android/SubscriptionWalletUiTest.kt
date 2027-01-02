@@ -30,7 +30,6 @@ import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
-import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
@@ -40,8 +39,6 @@ import org.junit.Test
 class SubscriptionWalletUiTest {
     @get:Rule val compose = createComposeRule()
     private val requests = AtomicInteger()
-    private val loginChallengeRequests = AtomicInteger()
-    private var expectedLoginChallengeRequests = 0
     private lateinit var account: AccountController
     private lateinit var commerce: CommerceController
     private val future = Instant.parse("2099-09-30T00:00:00Z")
@@ -113,21 +110,9 @@ class SubscriptionWalletUiTest {
         "updatedAt":"2026-10-02T00:00:00.000Z","cycleStartedAt":"2026-10-01T00:00:00.000Z",
         "cycleEndsAt":"2026-11-01T00:00:00.000Z"}}}"""
 
-    private fun accountFixture(scope: CoroutineScope, allowLoginChallenge: Boolean = false): AccountController {
+    private fun accountFixture(scope: CoroutineScope): AccountController {
         val wire = object : PortalTransport {
             override suspend fun request(path: String, body: String?, session: Secret?): WireResponse {
-                // The mounted login form may fetch exactly one in-memory question. This
-                // grants no authentication, commerce, subscription or actual network access.
-                if (allowLoginChallenge && path == "/api/portal/human-challenges") {
-                    assertNull(session)
-                    val submitted = JSONObject(requireNotNull(body))
-                    assertEquals(setOf("scope"), submitted.keys().asSequence().toSet())
-                    assertEquals("portal_login", submitted.getString("scope"))
-                    assertEquals("The login form must not loop its question request", 1,
-                        loginChallengeRequests.incrementAndGet())
-                    return WireResponse(201, """{"challenge":{"challengeRef":"offline_subscription_question",
-                        "type":"math","prompt":"离线题目：2 + 3 = ?","expiresInSeconds":180}}""")
-                }
                 requests.incrementAndGet()
                 throw AssertionError("Offline UI fixture attempted a request: $path")
             }
@@ -151,14 +136,12 @@ class SubscriptionWalletUiTest {
         }
     }
 
-    private fun launchShell(fontScale: Float = 1f, allowLoginChallenge: Boolean = false, catalog: List<Offer>? = null,
+    private fun launchShell(fontScale: Float = 1f, catalog: List<Offer>? = null,
         setup: AccountController.() -> Unit = {}) {
-        // Permitting an offline question does not mount the private login page.
-        // Anonymous launch stays on Connect; only an explicit My action requests it.
-        expectedLoginChallengeRequests = 0
+        // Anonymous launch stays on Connect; only an explicit My action opens the login page.
         compose.setContent {
             val scope = rememberCoroutineScope()
-            val controller = remember { accountFixture(scope, allowLoginChallenge).apply(setup) }
+            val controller = remember { accountFixture(scope).apply(setup) }
             account = controller
             val catalogState = remember(controller) { catalog?.let { fixtures ->
                 CommerceController(controller, scope, object : CommerceRecovery {
@@ -231,7 +214,6 @@ class SubscriptionWalletUiTest {
 
     @After fun noFixtureEverContactsNetwork() {
         assertEquals(0, requests.get())
-        assertEquals(expectedLoginChallengeRequests, loginChallengeRequests.get())
     }
 
     private fun capture(name: String) {
@@ -283,7 +265,7 @@ class SubscriptionWalletUiTest {
     }
 
     @Test fun signedOutLegacyNoneNeverBecomesConfirmedPlanAndLoginRequiresExplicitChoice() {
-        launchShell(allowLoginChallenge = true) { authenticated = false; resource = Resource.None }
+        launchShell { authenticated = false; resource = Resource.None }
         compose.onNodeWithTag("page-Connect").assertIsDisplayed()
         compose.onNodeWithTag("nav-Connect").assertIsDisplayed()
         compose.onNodeWithTag("login-screen").assertDoesNotExist()
@@ -292,15 +274,11 @@ class SubscriptionWalletUiTest {
         compose.onNodeWithTag("account-usage-no-plan").assertDoesNotExist()
         compose.onNodeWithTag("account-usage-remaining").assertTextEquals("暂未获取")
         compose.onNodeWithTag("no-resource-guidance").assertDoesNotExist()
-        compose.runOnIdle { assertEquals(0, loginChallengeRequests.get()) }
         compose.onNodeWithTag("vpn-connect").performClick()
         compose.onNodeWithTag("usage-guest-guidance").assertIsDisplayed()
-        compose.runOnIdle { assertEquals(0, loginChallengeRequests.get()) }
-        expectedLoginChallengeRequests = 1
         compose.onNodeWithTag("usage-guest-login").performClick()
         compose.onNodeWithTag("login-screen").assertIsDisplayed()
         compose.onNodeWithTag("login-account").performScrollTo().assertIsDisplayed()
-        compose.runOnIdle { assertEquals(1, loginChallengeRequests.get()) }
         compose.onNodeWithTag("no-resource-guidance").assertDoesNotExist()
         compose.onNodeWithTag("nav-Connect").performClick()
         compose.onNodeWithTag("local-subscription-title").assertDoesNotExist()

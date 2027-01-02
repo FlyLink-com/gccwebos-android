@@ -41,7 +41,7 @@ class PortalRepositoryOverviewReadTest {
         }
     }
     private suspend fun login(repo: PortalRepository): AccountUsageOwner {
-        val result = repo.login("qa@example.invalid", "synthetic", HumanChallenge("fixture", "1 + 2"), "fixture-answer")
+        val result = repo.login("qa@example.invalid", "synthetic")
         return AccountUsageOwner.fromSession((result as LoginResult.Authenticated).session)
     }
 

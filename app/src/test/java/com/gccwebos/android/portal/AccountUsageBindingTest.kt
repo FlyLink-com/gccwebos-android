@@ -42,8 +42,7 @@ class AccountUsageBindingTest {
         return repo to AccountController(repo, scope)
     }
     private fun AccountController.prepareLogin() {
-        account = "fixture@example.invalid"; password = "synthetic"; answer = "fixture-answer"
-        challenge = HumanChallenge("fixture-question", "synthetic fixture question")
+        account = "fixture@example.invalid"; password = "synthetic"
         login()
     }
 

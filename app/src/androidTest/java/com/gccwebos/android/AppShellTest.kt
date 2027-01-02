@@ -30,9 +30,7 @@ class AppShellTest {
         object : PortalTransport {
             override suspend fun request(path: String, body: String?, session: Secret?): WireResponse {
                 requests += path
-                check(path == "/api/portal/human-challenges") { "UI fixture refuses all account and commerce writes" }
-                check(session == null)
-                return WireResponse(201, """{"challenge":{"challengeRef":"human_ui_navigation","type":"math","prompt":"离线题目：7 + 2 = ?","expiresInSeconds":180}}""")
+                error("UI fixture refuses all account and commerce requests")
             }
         }, object : DeliveryStore {
             override fun read(): DeliveryRecord? = null

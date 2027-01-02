@@ -47,8 +47,6 @@ class AccountBackNavigationUiTest {
                     overviewGate?.await()
                     WireResponse(200, """{"resource":{"state":"none"}}""")
                 }
-                "/api/portal/human-challenges" -> WireResponse(201,
-                    """{"challenge":{"challengeRef":"back_fixture_question","type":"math","prompt":"1 + 2","expiresInSeconds":180}}""")
                 "/api/portal/password/session" -> {
                     passwordReads.incrementAndGet()
                     passwordGate?.await()
@@ -145,7 +143,6 @@ class AccountBackNavigationUiTest {
         compose.runOnIdle {
             account.account = "back.fixture@example.invalid"
             account.password = "synthetic-back-password"
-            account.answer = "3"
             account.login()
         }
     }

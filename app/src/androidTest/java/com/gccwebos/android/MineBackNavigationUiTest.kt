@@ -37,8 +37,6 @@ class MineBackNavigationUiTest {
     private var securityReads = 0
     private var unexpected = 0
     private var blockOverview = false
-    private var allowLoginChallenge = false
-    private var loginChallenges = 0
 
     private fun launch() {
         compose.setContent {
@@ -54,12 +52,6 @@ class MineBackNavigationUiTest {
                 }
                 val transport = object : PortalTransport {
                     override suspend fun request(path: String, body: String?, session: Secret?): WireResponse {
-                        if (path == "/api/portal/human-challenges" && allowLoginChallenge) {
-                            assertNull(session)
-                            assertEquals(1, ++loginChallenges)
-                            return WireResponse(201, """{"challenge":{"challengeRef":"synthetic_mine_back_question",
-                                "type":"math","prompt":"合成题目：2 + 3 = ?","expiresInSeconds":180}}""")
-                        }
                         assertNull(body)
                         return when (path) {
                             "/api/portal/resources/current/overview" -> {
@@ -168,7 +160,6 @@ class MineBackNavigationUiTest {
             account.authenticated = false
             account.busy = !totp
             account.factorReference = if (totp) "synthetic_mine_back_mfa" else null
-            allowLoginChallenge = true
         }
         back()
         compose.waitUntil(5_000) { !account.busy && !account.clearing }

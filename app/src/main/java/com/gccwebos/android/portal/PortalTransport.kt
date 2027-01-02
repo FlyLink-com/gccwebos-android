@@ -101,10 +101,6 @@ internal class HttpsPortalTransport(
 
     private suspend fun formal(path: String, body: String?, session: Secret?, key: String?, limit: Int): WireResponse {
         when (path) {
-            // No human-challenge question exists in the formal login;
-            // legacy internal callers get a local, network-free answer.
-            "/api/portal/human-challenges" -> return WireResponse(201,
-                "{\"challenge\":{\"challengeRef\":\"cognito\",\"prompt\":\"\",\"expiresInSeconds\":3600}}")
             "/api/portal/password/session" -> return login(body)
             "/api/portal/password/second-factor" -> return totp(body)
         }

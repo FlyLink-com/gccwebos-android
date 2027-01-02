@@ -45,8 +45,7 @@ class AccountDisplayEmailTest {
     }
 
     private fun AccountController.prepareLogin(input: String = email) {
-        account = input; password = "synthetic-display-password"; answer = "3"
-        challenge = HumanChallenge("display_fixture_question", "1 + 2")
+        account = input; password = "synthetic-display-password"
     }
 
     @Test fun queuedInputEditCannotChangeSubmittedEmailOrStableAccountIdentity() = runTest {

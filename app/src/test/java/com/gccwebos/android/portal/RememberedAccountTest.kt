@@ -77,8 +77,7 @@ class RememberedAccountTest {
         override suspend fun request(path: String, body: String?, session: Secret?) = WireResponse(401, """{"error":"invalid_credentials"}""")
     }
     private fun AccountController.fill() {
-        account = email; password = this@RememberedAccountTest.password; answer = "3"
-        challenge = HumanChallenge("remember_fixture_question", "1 + 2")
+        account = email; password = this@RememberedAccountTest.password
     }
 
     @Test fun tickedByDefaultAndPrefillsOnlyAnEmptyField() = runTest {

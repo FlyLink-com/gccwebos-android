@@ -52,8 +52,6 @@ class CommerceEligibilityUiTest {
         secondFactor = totp
         val repository = PortalRepository(object : PortalTransport {
             override suspend fun request(path: String, body: String?, session: Secret?): WireResponse = when (path) {
-                "/api/portal/human-challenges" -> WireResponse(201, """{"challenge":{"challengeRef":"eligibility_math",
-                    "type":"math","prompt":"1 + 2","expiresInSeconds":3600}}""")
                 "/api/portal/password/session" -> {
                     assertNotNull(body); assertNull(session)
                     if (secondFactor) WireResponse(202, """{"challenge":{"status":"second_factor_required",

@@ -60,19 +60,7 @@ class PortalRepository(private val transport: PortalTransport, private val store
     private fun invalidateImport() { imported?.close(); imported = null; importedUntil = null; importedGeneration = null }
     @Volatile private var totpExpiry: Pair<String, Long>? = null
 
-    /** The form and final submission share the repository's monotonic clock. */
-    internal fun remainingHumanChallengeMillis(challenge: HumanChallenge): Long =
-        (challenge.expiresElapsed - elapsed()).coerceAtLeast(0L)
-
-    suspend fun humanChallenge(): HumanChallenge = guarded {
-        val response = transport.request("/api/portal/human-challenges", JSONObject().put("scope", "portal_login").toString())
-        expect(response, setOf(201), false)
-        val value = JSONObject(response.body).getJSONObject("challenge")
-        val lifetime = value.getLong("expiresInSeconds")
-        require(lifetime in 1..3600)
-        HumanChallenge(value.optString("challengeRef").ifBlank { value.getString("id") }, value.getString("prompt"), elapsed() + lifetime * 1000)
-    }
-    suspend fun login(account: String, password: String, challenge: HumanChallenge, answer: String): LoginResult {
+    suspend fun login(account: String, password: String): LoginResult {
         val submittedPassword = normalizedLoginPassword(password)
         if (submittedPassword.isEmpty()) throw PortalFailure(PortalFailure.Reason.LOGIN_FAILED)
         val epoch = synchronized(activationLock) { generation.incrementAndGet().also { session = null; totpExpiry = null } }
@@ -81,10 +69,8 @@ class PortalRepository(private val transport: PortalTransport, private val store
                 checkGeneration(epoch)
                 invalidateImport()
                 sessions.clear()
-                if (elapsed() >= challenge.expiresElapsed) throw PortalFailure(PortalFailure.Reason.LOGIN_FAILED)
                 totpExpiry = null
                 val body = JSONObject().put("accountId", account).put("password", submittedPassword).put("rememberMe", false)
-                    .put("humanVerification", JSONObject().put("challengeRef", challenge.reference).put("answer", answer))
                 val response = transport.request("/api/portal/password/session", body.toString())
                 expect(response, setOf(200, 202), false)
                 val context = currentCoroutineContext()

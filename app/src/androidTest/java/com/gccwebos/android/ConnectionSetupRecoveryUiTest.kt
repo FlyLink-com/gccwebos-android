@@ -63,8 +63,6 @@ class ConnectionSetupRecoveryUiTest {
         }
         compose.runOnIdle {
             account.account = "setup.ui.fixture@example.invalid"; account.password = "synthetic-only"
-            account.answer = "synthetic-answer"
-            account.challenge = HumanChallenge("fixture_not_a_server_challenge", "synthetic question, no solver")
             account.login()
         }
         compose.waitUntil(10_000) { account.authenticated && !account.busy }

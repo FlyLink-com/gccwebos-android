@@ -34,8 +34,6 @@ class MobileParityUiTest {
         override fun clear() = Unit
     }
     private fun sessions() = MemorySessionStore().apply { save(SavedSession(Secret("native_synthetic"), "fixture@example.invalid", at.plusSeconds(1800), 1800000, at, 0)) }
-    private fun loginChallenge() = WireResponse(201,
-        """{"challenge":{"challengeRef":"synthetic","type":"math","prompt":"1 + 2","expiresInSeconds":3600}}""")
     private fun capture(name: String) {
         compose.waitForIdle()
         val dir = File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null), "ui-evidence").apply { mkdirs() }
@@ -139,7 +137,7 @@ class MobileParityUiTest {
         compose.setContent {
             val scope = rememberCoroutineScope()
             state = remember { AccountController(PortalRepository(wire, empty, policy, {0}, {at}, profiles = profiles), scope).apply {
-                account = "fixture@example.invalid"; password = "synthetic"; answer = "3"; challenge = HumanChallenge("synthetic", "1 + 2"); restore()
+                account = "fixture@example.invalid"; password = "synthetic"; restore()
             } }
             AppShell(state, autoLoadCommerce = false)
         }
@@ -162,7 +160,6 @@ class MobileParityUiTest {
         lateinit var state: AccountController; var reads = 0
         val wire = object : PortalTransport {
             override suspend fun request(path: String, body: String?, session: Secret?): WireResponse {
-                if (path == "/api/portal/human-challenges") return loginChallenge()
                 if (path.endsWith("/password/session")) return WireResponse(200, """{"session":{"sessionRef":"native_synthetic","accountId":"fixture@example.invalid","issuedAt":"2026-09-30T00:00:00Z","expiresAt":"2026-09-30T00:30:00Z"}}""")
                 assertEquals("/api/portal/resources/current/overview", path)
                 if (++reads == 1) { started.complete(Unit); release.await() }
@@ -176,11 +173,10 @@ class MobileParityUiTest {
             } }
             AppShell(state, autoLoadCommerce = false)
         }
-        // Compact form admission owns the challenge; a preseeded question is intentionally invalidated.
         compose.onNodeWithTag("nav-Profile").performClick()
         compose.onNodeWithTag("mine-go-login").performScrollTo().performClick()
         compose.waitUntil(10_000) { !state.busy }
-        compose.runOnIdle { state.answer = "3"; state.login() }; compose.waitUntil(10_000) { started.isCompleted }
+        compose.runOnIdle { state.login() }; compose.waitUntil(10_000) { started.isCompleted }
         compose.runOnIdle { state.onForeground(); assertTrue(state.foregroundCheckPending) }
         // Same-session validation retains navigation, but cannot expose commerce actions.
         compose.onNodeWithTag("nav-Connect").assertExists()
@@ -206,7 +202,6 @@ class MobileParityUiTest {
             override suspend fun request(path: String, body: String?, session: Secret?): WireResponse {
                 if (session != null) authenticatedRequests += path
                 return when (path) {
-                    "/api/portal/human-challenges" -> loginChallenge()
                     "/api/portal/password/session" -> WireResponse(200, """{"session":{"sessionRef":"native_synthetic","accountId":"fixture@example.invalid","issuedAt":"2026-09-30T00:00:00Z","expiresAt":"2026-09-30T00:00:05Z"}}""")
                     "/api/portal/resources/current/overview" -> WireResponse(200, """{"resource":{"state":"none"}}""")
                     else -> throw AssertionError("Unexpected offline path: $path")
@@ -223,7 +218,7 @@ class MobileParityUiTest {
         compose.onNodeWithTag("nav-Profile").performClick()
         compose.onNodeWithTag("mine-go-login").performScrollTo().performClick()
         compose.waitUntil(10_000) { !state.busy }
-        compose.runOnIdle { state.answer = "3"; state.login() }
+        compose.runOnIdle { state.login() }
         compose.waitUntil(10_000) { state.authenticated && !state.busy }
         compose.onNodeWithTag("nav-Connect").performClick()
         compose.onNodeWithTag("nav-Connect").assertExists()
@@ -268,7 +263,6 @@ class MobileParityUiTest {
             override suspend fun request(path: String, body: String?, session: Secret?): WireResponse {
                 calls += path
                 return when (path) {
-                    "/api/portal/human-challenges" -> loginChallenge()
                     "/api/portal/password/session" -> WireResponse(200, """{"session":{"sessionRef":"native_synthetic","accountId":"fixture@example.invalid","issuedAt":"2026-09-30T00:00:00Z","expiresAt":"2026-09-30T00:30:00Z"}}""")
                     "/api/portal/resources/current/overview" -> WireResponse(200, """{"resource":{"state":"none"}}""")
                     else -> throw AssertionError("Unexpected offline path: $path")
@@ -411,8 +405,8 @@ class MobileParityUiTest {
         }
         compose.waitUntil(10_000) { state.localSubscription.hasProfile && !state.busy }
         compose.runOnIdle {
-            state.account = "account-b@example.invalid"; state.password = "synthetic"; state.answer = "3"
-            state.challenge = HumanChallenge("synthetic", "1 + 2"); state.login()
+            state.account = "account-b@example.invalid"; state.password = "synthetic"
+            state.login()
         }
         compose.waitUntil(10_000) { state.authenticated && !state.busy && state.error != null }
         compose.runOnIdle {
@@ -422,7 +416,7 @@ class MobileParityUiTest {
             assertEquals("account-b@example.invalid", state.displayEmail)
             assertEquals("account_b_synthetic", state.authenticatedAccountId)
             assertEquals("account_b_synthetic", saved.read()?.accountId)
-            assertEquals("", state.password); assertEquals("", state.answer)
+            assertEquals("", state.password)
             assertNull(state.resource)
             assertEquals("Synthetic account A local node", state.localSubscription.nodes.single().name)
             assertNull(delivery.value); state.cancelAuthentication()

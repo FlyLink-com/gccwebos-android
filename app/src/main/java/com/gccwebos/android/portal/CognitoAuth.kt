@@ -203,16 +203,22 @@ internal class HttpsCognitoAuthClient(
         } catch (_: PortalFailure) {
             return // SRP below is authoritative, exactly as the web client.
         }
-        // A challenge on first login must surface, not be bypassed via SRP.
-        if (response.has("ChallengeName")) throw PortalFailure(PortalFailure.Reason.LOGIN_FAILED)
+        when (bootstrapChallengeAction(response.optString("ChallengeName"))) {
+            BootstrapChallengeAction.PROCEED -> return
+            BootstrapChallengeAction.PASSWORD_CHANGE_REQUIRED ->
+                throw PortalFailure(PortalFailure.Reason.PASSWORD_CHANGE_REQUIRED)
+            BootstrapChallengeAction.SURFACE_FAILURE -> throw PortalFailure(PortalFailure.Reason.LOGIN_FAILED)
+        }
     }
 
-    private fun outcome(response: JSONObject, username: String): CognitoLoginOutcome {
+    internal fun outcome(response: JSONObject, username: String): CognitoLoginOutcome {
         if (response.has("AuthenticationResult")) return CognitoLoginOutcome.Authenticated(tokens(response))
         if (response.optString("ChallengeName") == "SOFTWARE_TOKEN_MFA") {
             val session = response.optString("Session")
             if (session.isNotBlank()) return CognitoLoginOutcome.TotpRequired(Secret(session), username)
         }
+        if (response.optString("ChallengeName") == "NEW_PASSWORD_REQUIRED")
+            throw PortalFailure(PortalFailure.Reason.PASSWORD_CHANGE_REQUIRED)
         throw loginFailure(response)
     }
 
@@ -225,13 +231,8 @@ internal class HttpsCognitoAuthClient(
         return CognitoTokens(Secret(access), refresh?.let(::Secret), expires)
     }
 
-    private fun loginFailure(response: JSONObject): PortalFailure {
-        val type = response.optString("__type")
-        return PortalFailure(when {
-            "TooManyRequests" in type || "LimitExceeded" in type -> PortalFailure.Reason.RATE_LIMITED
-            else -> PortalFailure.Reason.LOGIN_FAILED
-        })
-    }
+    private fun loginFailure(response: JSONObject): PortalFailure =
+        PortalFailure(cognitoErrorReason(response.optString("__type")))
 
     private suspend fun call(action: String, body: JSONObject, tolerateFailure: Boolean = false): JSONObject =
         withContext(Dispatchers.IO) {
@@ -253,4 +254,35 @@ internal class HttpsCognitoAuthClient(
                 throw PortalFailure(PortalFailure.Reason.NETWORK)
             }
         }
+}
+
+/** What the bootstrap login should do with the challenge Cognito returned, if any. */
+internal enum class BootstrapChallengeAction { PROCEED, PASSWORD_CHANGE_REQUIRED, SURFACE_FAILURE }
+
+/**
+ * Cognito issues an MFA challenge only after the password has been
+ * verified, so an MFA challenge means the bootstrap's purpose is served:
+ * proceed to SRP, where the main client's outcome returns TotpRequired
+ * with a main-client session and the existing second-factor flow takes
+ * over. Dying on the bootstrap challenge would lock every MFA account
+ * out of the app even though its password is correct. A forced password
+ * change cannot be bypassed via SRP either, so it surfaces as its own
+ * outcome; any other challenge keeps the old rule — it must surface,
+ * not be bypassed via SRP.
+ */
+internal fun bootstrapChallengeAction(challengeName: String): BootstrapChallengeAction = when (challengeName) {
+    "", "SOFTWARE_TOKEN_MFA" -> BootstrapChallengeAction.PROCEED
+    "NEW_PASSWORD_REQUIRED" -> BootstrapChallengeAction.PASSWORD_CHANGE_REQUIRED
+    else -> BootstrapChallengeAction.SURFACE_FAILURE
+}
+
+/** Maps a Cognito error `__type` to the portal failure reason the UI renders. */
+internal fun cognitoErrorReason(type: String): PortalFailure.Reason = when {
+    "TooManyRequests" in type || "LimitExceeded" in type -> PortalFailure.Reason.RATE_LIMITED
+    // A rejected password claim and an unknown account share one reason:
+    // the UI copy ("邮箱或密码不正确") is truthful for both and does not
+    // reveal which accounts exist.
+    "NotAuthorizedException" in type || "UserNotFoundException" in type -> PortalFailure.Reason.INVALID_CREDENTIALS
+    "PasswordResetRequiredException" in type -> PortalFailure.Reason.PASSWORD_CHANGE_REQUIRED
+    else -> PortalFailure.Reason.LOGIN_FAILED
 }

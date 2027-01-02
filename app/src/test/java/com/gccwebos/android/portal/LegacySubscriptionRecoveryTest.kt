@@ -169,13 +169,12 @@ class LegacySubscriptionRecoveryTest {
         }, profiles = profiles, allowHostnamePreparation = allowHostnamePreparation)
         suspend fun login(token: String = "new_fixture_session", owner: String = account) {
             wire.loginReplies += WireResponse(200, """{"session":{"sessionRef":"$token","accountId":"$owner","issuedAt":"2026-09-30T00:00:00.000Z","expiresAt":"2026-09-30T00:30:00.000Z"}}""")
-            repo.login(owner, "synthetic-password", HumanChallenge("challenge_fixture", "1 + 2"), "3")
+            repo.login(owner, "synthetic-password")
             expectedOriginal = store.value
         }
         fun loginController(controller: AccountController) {
             wire.loginReplies += WireResponse(200, """{"session":{"sessionRef":"new_fixture_session","accountId":"$account","issuedAt":"2026-09-30T00:00:00.000Z","expiresAt":"2026-09-30T00:30:00.000Z"}}""")
             controller.account = account; controller.password = "synthetic-password"
-            controller.challenge = HumanChallenge("challenge_fixture", "1 + 2"); controller.answer = "3"
             controller.login()
         }
         fun old(pending: Boolean = true, ref: String = resource, token: String = "old_fixture_session"): DeliveryRecord {

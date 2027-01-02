@@ -37,7 +37,7 @@ class PortalRepositoryTest {
     private val resource = Resource.Available("resource_"+"a".repeat(64),"synthetic",now.plusSeconds(3600),true,Usage(100,null,null,"pending",null))
     private suspend fun login(repository: PortalRepository, wire: Wire) {
         wire.replies += loginResponse()
-        repository.login("fixture@example.invalid","synthetic",HumanChallenge("challenge","1 + 2"),"3")
+        repository.login("fixture@example.invalid","synthetic")
     }
     @Test fun securityReadUsesNativeSessionAndRejectsRevocationWithoutFallback() = runTest {
         val wire = Wire(); val repo = PortalRepository(wire, Store(), policy, {0}, {now}); login(repo, wire)
@@ -123,7 +123,7 @@ class PortalRepositoryTest {
         val wire = Wire(); val repo = PortalRepository(wire,Store(),policy,{0},{now}); login(repo,wire)
         val body = JSONObject(wire.calls.single().second!!)
         assertFalse(body.getBoolean("rememberMe")); assertNull(wire.calls.single().third)
-        assertEquals(setOf("accountId","password","rememberMe","humanVerification"),body.keys().asSequence().toSet())
+        assertEquals(setOf("accountId","password","rememberMe"),body.keys().asSequence().toSet())
     }
     @Test fun cancelledAccountLoginCannotPublishLateTotpTicketIntoNewAccount() = runTest {
         val started = kotlinx.coroutines.CompletableDeferred<Unit>(); val release = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -139,11 +139,11 @@ class PortalRepositoryTest {
             }
         }
         val saved = MemorySessionStore(); val repo = PortalRepository(wire, Store(), policy, {0}, {now}, sessions = saved)
-        val old = async { runCatching { repo.login("old", "synthetic", HumanChallenge("c", "prompt"), "3") } }
+        val old = async { runCatching { repo.login("old", "synthetic") } }
         started.await(); val reset = launch { repo.cancelAuthentication() }; runCurrent(); release.complete(Unit)
         assertTrue(old.await().exceptionOrNull() is kotlinx.coroutines.CancellationException); reset.join()
         assertNull(saved.read())
-        repo.login("new", "synthetic", HumanChallenge("d", "prompt"), "3")
+        repo.login("new", "synthetic")
         try { repo.totp("old-mfa", "123456"); fail() } catch (failure: PortalFailure) { assertEquals(PortalFailure.Reason.LOGIN_FAILED, failure.reason) }
         assertEquals(2, count); assertNotNull(repo.commerceSessionBinding())
     }
@@ -151,7 +151,7 @@ class PortalRepositoryTest {
         val wire = Wire(); val saved = MemorySessionStore()
         val repo = PortalRepository(wire, Store(), policy, {0}, {now}, sessions = saved)
         wire.replies += WireResponse(202,"""{"challenge":{"status":"second_factor_required","challengeRef":"mfa","availableFactors":["totp"],"expiresAt":"2026-09-30T00:05:00.000Z"}}""")
-        repo.login("a", "synthetic", HumanChallenge("c", "prompt"), "3")
+        repo.login("a", "synthetic")
         assertNull(saved.read()); repo.cancelAuthentication()
         try { repo.totp("mfa", "123456"); fail() } catch (failure: PortalFailure) { assertEquals(PortalFailure.Reason.LOGIN_FAILED, failure.reason) }
         assertEquals(1, wire.calls.size); assertNull(saved.read())
@@ -159,7 +159,7 @@ class PortalRepositoryTest {
     @Test fun totpChallengeDoesNotCreateSession() = runTest {
         val wire = Wire(); val repo = PortalRepository(wire,Store(),policy,{0},{now})
         wire.replies += WireResponse(202,"""{"challenge":{"status":"second_factor_required","challengeRef":"mfa","availableFactors":["totp"],"expiresAt":"2026-09-30T00:05:00.000Z"}}""")
-        assertTrue(repo.login("a","b",HumanChallenge("c","prompt"),"d") is LoginResult.TotpRequired)
+        assertTrue(repo.login("a", "b") is LoginResult.TotpRequired)
         try { repo.refresh(); fail() } catch(f: PortalFailure) { assertEquals(PortalFailure.Reason.SESSION_EXPIRED,f.reason) }
         wire.replies += loginResponse(); repo.totp("mfa","123456")
         assertEquals("totp",JSONObject(wire.calls.last().second!!).getString("factor"))
@@ -195,17 +195,11 @@ class PortalRepositoryTest {
     @Test fun rejectsBrowserContextAsSession() {
         try { PortalJson.session(JSONObject(loginResponse("portalctx_public").body),0); fail() } catch(_: IllegalArgumentException) { }
     }
-    @Test fun humanChallengeExpiryPreventsPasswordSubmission() = runTest {
-        val wire = Wire(); val repo = PortalRepository(wire,Store(),policy,{100},{now})
-        try { repo.login("a","b",HumanChallenge("c","prompt",99),"d"); fail() }
-        catch(f: PortalFailure) { assertEquals(PortalFailure.Reason.LOGIN_FAILED,f.reason) }
-        assertTrue(wire.calls.isEmpty())
-    }
     @Test fun totpExpiryRequiresRestartLogin() = runTest {
         val wire = Wire(); var elapsed = 0L
         val repo = PortalRepository(wire,Store(),policy,{elapsed},{now})
         wire.replies += WireResponse(202,"""{"challenge":{"status":"second_factor_required","challengeRef":"mfa","availableFactors":["totp"],"expiresAt":"2026-09-30T00:05:00.000Z"}}""")
-        repo.login("a","b",HumanChallenge("c","prompt"),"d"); elapsed = 300000
+        repo.login("a", "b"); elapsed = 300000
         try { repo.totp("mfa","123456"); fail() }
         catch(f: PortalFailure) { assertEquals(PortalFailure.Reason.LOGIN_FAILED,f.reason) }
         assertEquals(1,wire.calls.size)
@@ -247,7 +241,7 @@ class PortalRepositoryTest {
         val oldBinding = repo.commerceSessionBinding()
         repo.clearLocalData()
         wire.replies += loginResponse("replacement_fixture")
-        repo.login("fixture@example.invalid","synthetic",HumanChallenge("challenge","1+2"),"3")
+        repo.login("fixture@example.invalid", "synthetic")
         val count = wire.calls.size
         try { repo.commerce("/api/portal/coins/wallet", expectedSession=oldBinding); fail() }
         catch (_: kotlinx.coroutines.CancellationException) { }

@@ -217,8 +217,7 @@ class NotificationControllerTest {
             subscription = SubscriptionSource { throw AssertionError("No subscription requests") },
             sessions = sessions, profiles = MemoryLocalProfileStore()), this)
         fun login() {
-            account.account = "fixture@example.invalid"; account.password = "fixture"; account.answer = "3"
-            account.challenge = com.gccwebos.android.portal.HumanChallenge("q", "1 + 2"); account.login()
+            account.account = "fixture@example.invalid"; account.password = "fixture"; account.login()
         }
         login(); runCurrent()
         assertTrue(account.authenticated)

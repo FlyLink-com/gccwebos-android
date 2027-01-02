@@ -75,7 +75,7 @@ class SubscriptionImportTest {
         })
         suspend fun login(token: String = "session_fixture", account: String = "a@example.invalid") {
             wire.replies += WireResponse(200, """{"session":{"sessionRef":"$token","accountId":"$account","issuedAt":"2026-09-30T00:00:00.000Z","expiresAt":"2026-09-30T00:30:00.000Z"}}""")
-            repo.login(account, "synthetic", HumanChallenge("fixture", "1 + 2"), "3")
+            repo.login(account, "synthetic")
         }
         fun overview(available: Boolean = true, ref: String = reference, case: String = "pending", expired: Boolean = false, expiresAt: String? = null) {
             val fixtures = JSONObject(requireNotNull(javaClass.getResource("/portal-cases.json")).readText())
@@ -556,9 +556,9 @@ class SubscriptionImportTest {
         val waiting = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
         h.downloadHook = { waiting.complete(Unit); release.await() }
         val importing = async { runCatching { h.repo.refreshAndImport() } }; waiting.await()
-        val older = async { runCatching { h.repo.login("older@example.invalid", "synthetic", HumanChallenge("fixture", "1+2"), "3") } }
+        val older = async { runCatching { h.repo.login("older@example.invalid", "synthetic") } }
         runCurrent()
-        val newer = async { runCatching { h.repo.login("newer@example.invalid", "synthetic", HumanChallenge("fixture", "1+2"), "3") } }
+        val newer = async { runCatching { h.repo.login("newer@example.invalid", "synthetic") } }
         runCurrent(); h.wire.replies += WireResponse(401, ""); release.complete(Unit)
         assertTrue(importing.await().exceptionOrNull() is CancellationException)
         assertTrue(older.await().exceptionOrNull() is CancellationException)
@@ -586,10 +586,10 @@ class SubscriptionImportTest {
         val h = Harness(); val waiting = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
         h.wire.requestHook = { path -> if (path.endsWith("/password/session")) { waiting.complete(Unit); release.await() } }
         h.wire.replies += WireResponse(202, """{"challenge":{"status":"second_factor_required","availableFactors":["totp"],"challengeRef":"older-challenge","expiresAt":"2026-09-30T00:05:00Z"}}""")
-        val first = async { runCatching { h.repo.login("first@example.invalid", "synthetic", HumanChallenge("fixture", "1+2"), "3") } }
+        val first = async { runCatching { h.repo.login("first@example.invalid", "synthetic") } }
         waiting.await()
         val totp = async { runCatching { h.repo.totp("older-challenge", "123456") } }; runCurrent()
-        val newer = async { runCatching { h.repo.login("newer@example.invalid", "synthetic", HumanChallenge("fixture", "1+2"), "3") } }; runCurrent()
+        val newer = async { runCatching { h.repo.login("newer@example.invalid", "synthetic") } }; runCurrent()
         h.wire.replies += WireResponse(401, ""); h.wire.requestHook = {}; release.complete(Unit)
         assertTrue(first.await().exceptionOrNull() is CancellationException)
         assertTrue(totp.await().exceptionOrNull() is CancellationException)

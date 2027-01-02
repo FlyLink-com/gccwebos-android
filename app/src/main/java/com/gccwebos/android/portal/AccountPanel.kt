@@ -141,17 +141,7 @@ internal class AccountController(private val repository: PortalRepository, priva
             if (account.isBlank() && !authenticated && rememberAccount) { account = remembered; accountPrefilled = true }
         }
     }
-    var answer by mutableStateOf("")
     var code by mutableStateOf("")
-    var challenge by mutableStateOf<HumanChallenge?>(null)
-    var challengeLoading by mutableStateOf(false)
-        private set
-    var challengeError by mutableStateOf<String?>(null)
-        private set
-    var challengeFailureReason by mutableStateOf<PortalFailure.Reason?>(null)
-        private set
-    var challengeExpired by mutableStateOf(false)
-        private set
     var factorReference by mutableStateOf<String?>(null)
     var authSessionGeneration by mutableStateOf(0L)
     internal var commerceSessionIdentity by mutableStateOf<CommerceSessionIdentity?>(null)
@@ -197,13 +187,6 @@ internal class AccountController(private val repository: PortalRepository, priva
     private var expiryTask: Job? = null
     private var operation = 0L
     private var connectionPreparationOperation: Long? = null
-    private var loginFormGeneration = 0L
-    private var loginFormLease: Long? = null
-    private var automaticQuestionLease: Long? = null
-    private var questionRequest = 0L
-    private var questionJob: Job? = null
-    private var questionExpiryJob: Job? = null
-    private var automaticQuestionJob: Job? = null
     val nodeSelection: NodeSelectionController = NodeSelectionController(repository.localSubscriptions, scope,
         authGeneration = { authSessionGeneration },
         allowed = { !busy && !restoring && !foregroundCheckPending && !clearing && !manualImport.busy && !configurationLibrary.busy },
@@ -277,8 +260,6 @@ internal class AccountController(private val repository: PortalRepository, priva
     }
     fun onForeground() {
         configurationLibrary.cancel()
-        // Handler delays can pause during sleep; the repository's elapsed clock cannot.
-        expireLoginChallengeIfNeeded()
         // Authenticator app round trips must retain the still-bounded TOTP ticket.
         if (factorReference != null || !authenticated) return
         accountUsage.suspendForVerification()
@@ -339,114 +320,18 @@ internal class AccountController(private val repository: PortalRepository, priva
         if (recoveryPending) run { loadResource() }
         else nodeSelection.refresh()
     }
-    /** Attaching the form must not race AppShell's initial saved-session restoration. */
-    fun enterLoginForm(): Long {
-        cancelLoginQuestionWork()
-        automaticQuestionLease = null
-        return (++loginFormGeneration).also { loginFormLease = it }
-    }
-    fun leaveLoginForm(lease: Long) {
-        if (loginFormLease != lease) return
-        loginFormLease = null; automaticQuestionLease = null
-        cancelLoginQuestionWork()
-    }
-    fun ensureLoginChallenge(lease: Long) {
-        if (loginFormLease != lease || automaticQuestionLease == lease) return
-        automaticQuestionLease = lease
-        automaticQuestionJob = scope.launch {
-            androidx.compose.runtime.snapshotFlow { !busy && !restoring && !foregroundCheckPending && !clearing }
-                .first { it }
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if (loginFormLease == lease && !authenticated && factorReference == null) requestLoginQuestion(lease)
-        }
-    }
-    /** Explicit refresh also supports legacy controller callers with no mounted form. */
-    fun challenge() {
-        if (!canRequestLoginQuestion()) return
-        automaticQuestionLease = loginFormLease
-        automaticQuestionJob?.cancel(); automaticQuestionJob = null
-        requestLoginQuestion(loginFormLease)
-    }
-    fun refreshLoginChallenge(lease: Long) {
-        if (loginFormLease == lease) challenge()
-    }
-    private fun canRequestLoginQuestion() = !busy && !restoring && !foregroundCheckPending && !clearing &&
-        !authenticated && factorReference == null && !challengeLoading
-    private fun questionOwnerCurrent(request: Long, lease: Long?, epoch: Long) = questionRequest == request &&
-        (lease == null || loginFormLease == lease) && authSessionGeneration == epoch &&
-        !authenticated && factorReference == null && !restoring && !foregroundCheckPending && !clearing
-    private fun requestLoginQuestion(lease: Long?) {
-        if (!canRequestLoginQuestion() || (lease != null && loginFormLease != lease)) return
-        val request = ++questionRequest; val epoch = authSessionGeneration
-        questionExpiryJob?.cancel(); questionExpiryJob = null
-        challenge = null; answer = ""; challengeExpired = false; challengeError = null; challengeFailureReason = null; error = null
-        challengeLoading = true
-        questionJob = scope.launch {
-            try {
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                if (!questionOwnerCurrent(request, lease, epoch)) return@launch
-                val fresh = repository.humanChallenge()
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                if (!questionOwnerCurrent(request, lease, epoch)) return@launch
-                val remaining = repository.remainingHumanChallengeMillis(fresh)
-                if (remaining == 0L) { challengeExpired = true; return@launch }
-                challenge = fresh
-                if (fresh.expiresElapsed != Long.MAX_VALUE) questionExpiryJob = scope.launch {
-                    kotlinx.coroutines.delay(remaining)
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    if (questionOwnerCurrent(request, lease, epoch) && challenge == fresh) {
-                        challenge = null; answer = ""; challengeExpired = true
-                    }
-                }
-            } catch (failure: CancellationException) { throw failure }
-            catch (failure: PortalFailure) {
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                if (questionOwnerCurrent(request, lease, epoch)) {
-                    challengeFailureReason = failure.reason
-                    challengeError = when (failure.reason) {
-                        PortalFailure.Reason.NETWORK -> "无网络"
-                        PortalFailure.Reason.RATE_LIMITED -> "请求过于频繁，请稍后刷新。"
-                        PortalFailure.Reason.PROTOCOL -> "题目格式暂不受支持，请刷新。"
-                        else -> "题目读取失败，请刷新重试。"
-                    }
-                }
-            } catch (_: Exception) {
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                if (questionOwnerCurrent(request, lease, epoch)) challengeError = "验证题读取失败，请刷新重试。"
-            } finally { if (questionRequest == request) challengeLoading = false }
-        }
-    }
-    private fun cancelLoginQuestionWork() {
-        questionRequest++
-        automaticQuestionJob?.cancel(); automaticQuestionJob = null
-        questionJob?.cancel(); questionJob = null
-        questionExpiryJob?.cancel(); questionExpiryJob = null
-        challenge = null; answer = ""; challengeLoading = false; challengeError = null; challengeFailureReason = null; challengeExpired = false
-    }
-    private fun expireLoginChallengeIfNeeded(): Boolean {
-        val current = challenge ?: return false
-        if (repository.remainingHumanChallengeMillis(current) != 0L) return false
-        cancelLoginQuestionWork(); automaticQuestionLease = loginFormLease; challengeExpired = true
-        return true
-    }
     fun login() {
         if (busy) return
-        // Formal Cognito login has no human-challenge question; the
-        // internal contract keeps a placeholder reference only.
-        val human = challenge ?: HumanChallenge("cognito", "")
         val submittedAccount = account.trim()
         val submittedEmail = submittedAccount.takeIf { Regex("[^\\s@]+@[^\\s@]+").matches(it) }
         emailHint = null; secondFactorEmail = null
         restorationPending = false
         val submittedPassword = password; password = ""
         pendingRemember = if (rememberAccount) submittedAccount else null
-        val submittedAnswer = answer; answer = ""
-        // A submitted challenge may be consumed even when the response is lost or rejected.
-        cancelLoginQuestionWork(); automaticQuestionLease = loginFormLease
         run(authenticationSubmission = true) {
-            when(val result = repository.login(submittedAccount, submittedPassword, human, submittedAnswer)) {
-                is LoginResult.Authenticated -> { acceptAuthenticated(result.session, submittedEmail); challenge = null; loadResource() }
-                is LoginResult.TotpRequired -> { secondFactorEmail = result.reference to submittedEmail; factorReference = result.reference; challenge = null }
+            when(val result = repository.login(submittedAccount, submittedPassword)) {
+                is LoginResult.Authenticated -> { acceptAuthenticated(result.session, submittedEmail); loadResource() }
+                is LoginResult.TotpRequired -> { secondFactorEmail = result.reference to submittedEmail; factorReference = result.reference }
             }
         }
     }
@@ -613,7 +498,6 @@ internal class AccountController(private val repository: PortalRepository, priva
         clearAccountUsage()
         commerceSessionIdentity = null
         nodeSelection.invalidate()
-        cancelLoginQuestionWork(); automaticQuestionLease = loginFormLease
         if (authenticated) account = displayEmail.orEmpty()
         val current = ++operation
         task?.cancel(); expiryTask?.cancel()
@@ -623,7 +507,7 @@ internal class AccountController(private val repository: PortalRepository, priva
             sourceKind = ManualSourceKind.None)
         purchaseReturnRef = null; acceptedAccountId = null; acceptedSessionBinding = null; emailHint = null; secondFactorEmail = null
         referralGenerationGuard = ReferralGenerationGuard(); notifications.clear()
-        password = ""; answer = ""; code = ""; factorReference = null; challenge = null
+        password = ""; code = ""; factorReference = null
         pendingRemember = null
         authenticated = false; security = null; resource = null; nodes = localSubscription.nodes; importStatus = null; importRejection = null; deliveryReceived = false
         // 退出登录 keeps a remembered account (it only clears the account subscription); unticked means nothing is kept.
@@ -657,12 +541,16 @@ internal class AccountController(private val repository: PortalRepository, priva
                     account = if (authenticated) displayEmail.orEmpty() else ""
                     referralGenerationGuard = ReferralGenerationGuard(); notifications.clear()
                 }
-                if (failure.reason in setOf(PortalFailure.Reason.SESSION_EXPIRED, PortalFailure.Reason.LOGIN_FAILED, PortalFailure.Reason.STORAGE) || !authenticated) {
+                if (failure.reason in setOf(PortalFailure.Reason.SESSION_EXPIRED, PortalFailure.Reason.LOGIN_FAILED,
+                        PortalFailure.Reason.INVALID_CREDENTIALS, PortalFailure.Reason.PASSWORD_CHANGE_REQUIRED,
+                        PortalFailure.Reason.STORAGE) || !authenticated) {
                     emailHint = null; secondFactorEmail = null
                 }
                 error = when(failure.reason) {
                     PortalFailure.Reason.SESSION_EXPIRED -> { clearAccountUsage(); commerceSessionIdentity = null; nodeSelection.invalidate(); restorationPending = false; authenticated = false; security = null; resource = null; nodes = localSubscription.nodes; importStatus = null; importRejection = null; deliveryReceived = false; "登录已到期，请重新登录" }
-                    PortalFailure.Reason.LOGIN_FAILED -> { challenge = null; factorReference = null; "验证失败，请刷新题目后重试" }
+                    PortalFailure.Reason.LOGIN_FAILED -> { factorReference = null; "登录失败，请稍后重试" }
+                    PortalFailure.Reason.INVALID_CREDENTIALS -> { factorReference = null; "邮箱或密码不正确，请检查后重试" }
+                    PortalFailure.Reason.PASSWORD_CHANGE_REQUIRED -> { factorReference = null; "账号需要先设置新密码，请在网页端完成设置后再登录" }
                     PortalFailure.Reason.RECONCILIATION -> "资源正在对账，请稍后重试"
                     PortalFailure.Reason.RECOVERY_REQUIRED -> when (failure.recoveryCause) {
                         PortalFailure.RecoveryCause.RESOURCE_CHANGED -> "资源已变化，现有交付无法安全重绑，请联系支持"
@@ -804,7 +692,6 @@ private fun AccountPanelContent(useCard: Boolean, content: @Composable ColumnSco
 private fun CompactLoginPanel(state: AccountController) {
     val keyboard = LocalSoftwareKeyboardController.current
     val topGap = if (WindowInsets.ime.getBottom(LocalDensity.current) > 0) 0.dp else 36.dp
-    var loginLease by remember(state) { mutableStateOf<Long?>(null) }
     var showForgot by remember(state) { mutableStateOf(false) }
     val forgotScope = rememberCoroutineScope()
     val passwordTexts = rememberPasswordFlowTexts()
@@ -814,11 +701,6 @@ private fun CompactLoginPanel(state: AccountController) {
             forgotAction = state::forgotPassword, confirmAction = state::confirmForgotPassword,
             changeAction = state::changePassword,
             guardStore = passwordGuardStore, texts = passwordTexts) }
-    DisposableEffect(state) {
-        val lease = state.enterLoginForm()
-        loginLease = lease
-        onDispose { state.leaveLoginForm(lease) }
-    }
     // 「记住账号」: the remembered account is read off the main thread after the first frame; when it fills the
     // account field the cursor goes to the password field, once the page's enter motion has settled (so the
     // keyboard never opens in the middle of the transition).
@@ -898,27 +780,6 @@ internal fun RememberAccountRow(checked: Boolean, enabled: Boolean, onChange: (B
                 checkmarkColor = Brand.Background, disabledCheckedColor = Brand.Muted, disabledUncheckedColor = Brand.Muted))
         Text("记住账号", color = Brand.Text, style = MaterialTheme.typography.bodyMedium)
         Text("（不保存密码）", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
-    }
-}
-
-/** Exactly one visible state occupies the refresh target; network is never a fallback placeholder. */
-internal fun loginQuestionText(state: AccountController): String = when {
-    state.challengeLoading || state.busy -> state.challenge?.prompt ?: "验证题"
-    state.challengeFailureReason == PortalFailure.Reason.NETWORK -> "无网络"
-    state.challengeExpired || state.challengeError != null -> "换一道题"
-    state.challenge != null -> state.challenge!!.prompt
-    else -> "换一道题"
-}
-
-@Composable
-private fun LoginQuestionPanel(state: AccountController, modifier: Modifier, onRefresh: () -> Unit,
-                               refreshEnabled: Boolean) {
-    val display = loginQuestionText(state)
-    TextButton(onClick = onRefresh, enabled = refreshEnabled,
-        modifier = modifier.heightIn(min = 48.dp).testTag("login-challenge")
-            .semantics { contentDescription = if (refreshEnabled) "$display，点击更换验证题" else display }) {
-        Text(display, color = Brand.Cyan, fontSize = 16.sp,
-            modifier = Modifier.testTag("login-challenge-prompt").semantics { liveRegion = LiveRegionMode.Polite })
     }
 }
 

@@ -53,8 +53,7 @@ class ReferralLifecycleIntegrationTest {
             }
         }
         fun login() {
-            account.account = "submitted.fixture@example.invalid"; account.password = "fixture"; account.answer = "3"
-            account.challenge = HumanChallenge("lifecycle_question", "1 + 2"); account.login()
+            account.account = "submitted.fixture@example.invalid"; account.password = "fixture"; account.login()
         }
         fun replaceSavedSession(nextId: String = id, nextToken: String) {
             sessions.save(SavedSession(Secret(nextToken), nextId, now.plusSeconds(1800), 1800000, now, 0))

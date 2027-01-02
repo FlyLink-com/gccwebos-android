@@ -72,8 +72,7 @@ class AutomaticSubscriptionUiTest {
         compose.setContent {
             val scope = rememberCoroutineScope()
             account = remember { AccountController(repo, scope).apply {
-                this.account = "fixture@example.invalid"; password = "synthetic"; answer = "3"
-                challenge = HumanChallenge("synthetic", "1 + 2")
+                this.account = "fixture@example.invalid"; password = "synthetic"
             } }
             if (shell) AppShell(account, autoLoadCommerce = false, autoRefreshPages = true,
                 connectionControlState = ConnectionControlState(phase = ConnectionPhase.Disconnected),
